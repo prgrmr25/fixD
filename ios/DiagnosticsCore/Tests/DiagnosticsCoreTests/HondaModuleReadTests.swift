@@ -80,6 +80,21 @@ final class HondaModuleReadTests: XCTestCase {
         XCTAssertEqual(response.outcome, .negativeResponse(code: 0x31))
     }
 
+    func testMatchesOnlyTheCompleteIdentificationForTheOilWarningProfile() {
+        let payload: [UInt8] = [0x62, 0x26, 0x00, 0x40, 0x10, 0x20, 0x00, 0x01] + Array(repeating: 0, count: 5)
+        let pcm = "18DAF111"
+        let rows = frames(for: payload, responder: pcm)
+        XCTAssertTrue(ELMResponseParser.matchesMDXOilWarningPCM(identificationReply: rows.joined(separator: "\r")))
+
+        var otherPCM = payload
+        otherPCM[5] = 0x30
+        let otherRows = frames(for: otherPCM, responder: pcm)
+        XCTAssertFalse(ELMResponseParser.matchesMDXOilWarningPCM(identificationReply: otherRows.joined(separator: "\r")))
+        let wrongECU = frames(for: payload, responder: "18DAF11D")
+        XCTAssertFalse(ELMResponseParser.matchesMDXOilWarningPCM(identificationReply: wrongECU.joined(separator: "\r")))
+        XCTAssertFalse(ELMResponseParser.matchesMDXOilWarningPCM(identificationReply: rows[0]))
+    }
+
     func testReportsOnlyTheRawPCMBitFromCompleteOrContiguousInitialFrames() {
         let bitCases: [(bodyByte: UInt8, expectedBit: UInt8)] = [(0xEF, 0), (0x30, 1)]
         let request = DiagnosticRequest.hondaData(.powertrain)
@@ -120,6 +135,63 @@ final class HondaModuleReadTests: XCTestCase {
         ]
         for reply in invalidReplies {
             XCTAssertNil(ELMResponseParser.pcmOilPressureSwitchCandidateBit(reply: reply + "\r>"), reply)
+        }
+    }
+
+    func testKnockReferenceReadsCapturedFieldValuesFromAnIncomplete55ByteSequence() throws {
+        // Replay the observed three fields and frame count with synthetic filler.
+        var body = Array(repeating: UInt8(0xA5), count: 54)
+        body[7] = 0
+        body[8] = 0
+        body[10] = 0x35
+        let rows = frames(for: [0x62, 0x26, 0x62] + body, responder: "18DAF111")
+        let reply = rows.dropLast().joined(separator: "\r") + "\r>"
+        let readings = try XCTUnwrap(ELMResponseParser.pcmKnockReferenceReadings(reply: reply))
+
+        XCTAssertEqual(readings.advanceDegrees, 0)
+        XCTAssertEqual(readings.retardDegrees, 0)
+        XCTAssertEqual(readings.controlFactor, 0.4140625)
+        XCTAssertEqual(readings.receivedPayloadBytes, 55)
+        XCTAssertTrue(readings.isPartial)
+
+        let pcm = CANResponder(identifier: 0x18DAF111, width: .extended29Bit)
+        XCTAssertThrowsError(try ELMResponseParser.parse(reply, for: .hondaModuleRead(.pcmKnock))) {
+            XCTAssertEqual($0 as? ELMResponseError, .incompleteTransport(responder: pcm))
+        }
+    }
+
+    func testKnockReferenceScalesNonzeroFieldsAndIdentifiesACompleteRecord() throws {
+        var body = Array(repeating: UInt8(0xA5), count: 54)
+        body[7] = 25
+        body[8] = 7
+        body[10] = 96
+        let rows = frames(for: [0x62, 0x26, 0x62] + body, responder: "18DAF111")
+
+        for (capture, expectedBytes) in [(Array(rows.prefix(3)), 20), (rows, 57)] {
+            let readings = try XCTUnwrap(ELMResponseParser.pcmKnockReferenceReadings(reply: capture.joined(separator: "\r")))
+            XCTAssertEqual(readings.advanceDegrees, 5.85, accuracy: 0.000_001)
+            XCTAssertEqual(readings.retardDegrees, 3.5)
+            XCTAssertEqual(readings.controlFactor, 0.75)
+            XCTAssertEqual(readings.receivedPayloadBytes, expectedBytes)
+            XCTAssertEqual(readings.isPartial, expectedBytes < 57)
+        }
+    }
+
+    func testRejectsKnockFieldsOutsideAValidatedPCMSequence() {
+        let payload: [UInt8] = [0x62, 0x26, 0x62] + Array(repeating: 0x21, count: 54)
+        let rows = frames(for: payload, responder: "18DAF111")
+        let prefix = rows.prefix(3).joined(separator: "\r")
+        let invalidReplies = [
+            rows.prefix(2).joined(separator: "\r"),
+            prefix.replacingOccurrences(of: "18DAF111", with: "18DAF11D"),
+            prefix.replacingOccurrences(of: "62 26 62", with: "62 26 61"),
+            prefix.replacingOccurrences(of: "62 26 62", with: "61 26 62"),
+            prefix.replacingOccurrences(of: "10 39", with: "10 38"),
+            [rows[0], rows[2], rows[1]].joined(separator: "\r"),
+            prefix + "\rCAN ERROR"
+        ]
+        for reply in invalidReplies {
+            XCTAssertNil(ELMResponseParser.pcmKnockReferenceReadings(reply: reply + "\r>"), reply)
         }
     }
 

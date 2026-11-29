@@ -16,7 +16,7 @@ private struct VehicleModule: Identifiable {
             detail: "3.7 L V6 · PGM-FI powertrain control",
             readings: [
                 "Factory PCM identification and calibration",
-                "Honda/Acura knock correction", "Manufacturer-specific DTCs",
+                "Manufacturer-specific DTCs",
                 "Freeze frame and monitor readiness"
             ],
             serviceFunctions: ["PCM learned-value reset", "Throttle position learn", "Idle learn"],
@@ -304,6 +304,7 @@ private struct ModuleDetailsView: View {
             }
 
             if isEngine {
+                pcmReadings
                 engineReadings
                 section("Cylinder misfire monitor") {
                     MisfireMonitorView(bridge: bridge, onOpenAdapter: onOpenAdapter)
@@ -433,6 +434,43 @@ private struct ModuleDetailsView: View {
                     .buttonStyle(.bordered)
                     .accessibilityIdentifier("share-module-scan")
                 }
+            }
+        }
+    }
+
+    private var pcmReadings: some View {
+        let snapshot = bridge.pcmReadingsSnapshot
+        return section("Oil warning and knock readings") {
+            VStack(alignment: .leading, spacing: 8) {
+                if let snapshot {
+                    Text(snapshot.referenceSource)
+                        .font(.caption.monospaced())
+                        .foregroundStyle(GarageTheme.accent)
+                    if let knockReply = snapshot.knockReplyDescription {
+                        Text(knockReply)
+                            .font(.caption)
+                            .foregroundStyle(GarageTheme.mutedText)
+                    }
+                }
+                ForEach(HondaPCMReadingField.allCases) { field in
+                    let value = field.value(in: snapshot).map { text in
+                        field.unit.isEmpty ? text : "\(text) \(field.unit)"
+                    }
+                    LabeledContent(field.rawValue) {
+                        Text(value ?? "Unavailable")
+                            .monospacedDigit()
+                            .foregroundStyle(value == nil ? GarageTheme.mutedText : GarageTheme.accent)
+                    }
+                    .font(.subheadline)
+                    if field == .oilWarning {
+                        Text(HondaPCMReadingField.oilVerificationNote)
+                            .font(.caption)
+                            .foregroundStyle(GarageTheme.mutedText)
+                    }
+                }
+                Text(HondaPCMReadingField.knockReferenceNote)
+                    .font(.caption)
+                    .foregroundStyle(GarageTheme.mutedText)
             }
         }
     }

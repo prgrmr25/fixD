@@ -321,6 +321,7 @@ final class BluetoothBridge: NSObject, ObservableObject {
     @Published private(set) var moduleProbeStatus: [HondaModuleProbe: String] = [:]
     @Published private(set) var moduleProbeResult: [HondaModuleProbe: HondaModuleProbeResult] = [:]
     @Published private(set) var moduleProbeReport: [HondaModuleProbe: String] = [:]
+    @Published private(set) var pcmReadingsSnapshot: HondaPCMReadingsSnapshot?
     @Published private(set) var shawdKLineStatus: String?
     @Published private(set) var shawdKLineReport: String?
     @Published private(set) var misfireScanStatus: String?
@@ -450,6 +451,9 @@ final class BluetoothBridge: NSObject, ObservableObject {
         isStopRequested = false
         scanMode = mode
         scanTrace = []
+        if case .module(.powertrain, .pcmCapture) = mode {
+            pcmReadingsSnapshot = nil
+        }
         if let probe = mode.moduleProbe {
             moduleProbeResult[probe] = nil
             moduleProbeReport[probe] = nil
@@ -562,13 +566,15 @@ final class BluetoothBridge: NSObject, ObservableObject {
                 }
                 guard liveSession === session, !Task.isCancelled else { return }
                 switch outcome {
+                case .pcmCapture(let confirmed, let snapshot):
+                    pcmReadingsSnapshot = snapshot
+                    scanTrace.append("\(confirmed) of 2 VTEC and knock reads returned complete records.")
+                    message = snapshot == nil
+                        ? "No oil warning or knock values could be decoded. Share Module Scan has the details."
+                        : "PCM readings captured. Share Module Scan has the underlying replies."
                 case .additionalReads(let confirmed, let transmissionResult):
                     moduleProbeResult[probe] = transmissionResult
-                    if case .pcmCapture = check {
-                        message = "PCM capture finished. \(confirmed) of 2 VTEC and knock reads returned complete records. Share Module Scan has the details."
-                    } else {
-                        message = "\(confirmed) of 2 test reads returned complete records. Share Module Scan has the details."
-                    }
+                    message = "\(confirmed) of 2 test reads returned complete records. Share Module Scan has the details."
                 case .response(let result):
                     moduleProbeResult[probe] = result
                     if result.transmission != nil {
@@ -794,6 +800,7 @@ final class BluetoothBridge: NSObject, ObservableObject {
         moduleProbeStatus.removeAll()
         moduleProbeResult.removeAll()
         moduleProbeReport.removeAll()
+        pcmReadingsSnapshot = nil
         shawdKLineStatus = nil
         shawdKLineReport = nil
         misfireScanStatus = nil

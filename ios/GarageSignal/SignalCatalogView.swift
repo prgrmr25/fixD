@@ -1,12 +1,57 @@
 import DiagnosticsCore
 import SwiftUI
 
+enum HondaPCMReadingField: String, CaseIterable, Identifiable {
+    case oilWarning = "Oil pressure warning"
+    case knockAdvance = "Knock advance"
+    case knockRetard = "Knock retard"
+    case knockControlFactor = "Knock control factor"
+
+    static let oilVerificationNote = "Matched to the dash light on the tested MDX."
+    static let knockReferenceNote = "Knock values use a Honda reference mapping. Independent verification pending."
+
+    var id: Self { self }
+
+    var unit: String {
+        switch self {
+        case .knockAdvance, .knockRetard: return "°"
+        case .oilWarning, .knockControlFactor: return ""
+        }
+    }
+
+    func value(in snapshot: HondaPCMReadingsSnapshot?) -> String? {
+        guard let snapshot else { return nil }
+        let value: Double?
+        switch self {
+        case .oilWarning: return snapshot.oilWarningActive.map { $0 ? "On" : "Off" }
+        case .knockAdvance: value = snapshot.knock?.advanceDegrees
+        case .knockRetard: value = snapshot.knock?.retardDegrees
+        case .knockControlFactor: value = snapshot.knock?.controlFactor
+        }
+        return value?.formatted(.number.precision(.fractionLength(0...3)))
+    }
+}
+
+extension HondaPCMReadingsSnapshot {
+    var referenceSource: String {
+        let time = capturedAt.formatted(date: .abbreviated, time: .standard)
+        return "ECU \(ecu) · Scan \(time)"
+    }
+
+    var knockReplyDescription: String? {
+        guard let knock else { return nil }
+        let description = knock.isPartial ? "Partial knock reply" : "Knock reply"
+        return "\(description) · \(knock.receivedPayloadBytes.formatted()) payload bytes"
+    }
+}
+
 @MainActor
 struct SignalCatalogView: View {
     @ObservedObject var telemetry: DemoTelemetry
     @ObservedObject var vehicle: VehicleTelemetry
     let misfireSnapshot: FIXDMisfireSnapshot?
     let transmissionCapture: HondaTransmissionCapture?
+    let pcmSnapshot: HondaPCMReadingsSnapshot?
 
     @AppStorage("telemetry.source.v1") private var source: TelemetrySource = .vehicle
     @State private var query = ""
@@ -75,6 +120,14 @@ struct SignalCatalogView: View {
             guard let metric = signal.metric, let sample = telemetry.samples.last else { return [] }
             return [SignalValue(id: "demo", text: metric.display(sample[metric]), source: "Demo")]
         case .vehicle:
+            if let field = signal.pcmField {
+                guard let pcmSnapshot, let value = field.value(in: pcmSnapshot) else { return [] }
+                var source = pcmSnapshot.referenceSource
+                if field != .oilWarning, let reply = pcmSnapshot.knockReplyDescription {
+                    source += "\n" + reply
+                }
+                return [.init(id: pcmSnapshot.ecu, text: value, source: source)]
+            }
             if let cylinder = signal.misfireCylinder {
                 guard let snapshot = misfireSnapshot, let count = snapshot.countsByCylinder[cylinder] else { return [] }
                 let time = snapshot.capturedAt.formatted(date: .abbreviated, time: .shortened)
@@ -164,7 +217,7 @@ private struct SignalRow: View {
                 }
                 ForEach(values) { reading in
                     VStack(alignment: stacked ? .leading : .trailing, spacing: 3) {
-                        Text("\(reading.text) \(signal.unit)")
+                        Text(signal.unit.isEmpty ? reading.text : "\(reading.text) \(signal.unit)")
                             .font(.subheadline.monospacedDigit())
                         Text(reading.source)
                             .font(.caption.monospaced())
@@ -187,6 +240,7 @@ private struct SignalDefinition: Identifiable {
     let vehiclePID: CurrentDataPID?
     let misfireCylinder: Int?
     let transmissionGauge: TransmissionGauge?
+    let pcmField: HondaPCMReadingField?
 
     var id: String { title }
 
@@ -197,7 +251,8 @@ private struct SignalDefinition: Identifiable {
         note: String? = nil,
         vehiclePID: CurrentDataPID? = nil,
         misfireCylinder: Int? = nil,
-        transmissionGauge: TransmissionGauge? = nil
+        transmissionGauge: TransmissionGauge? = nil,
+        pcmField: HondaPCMReadingField? = nil
     ) {
         self.title = title
         self.unit = transmissionGauge?.unit ?? unit
@@ -207,6 +262,12 @@ private struct SignalDefinition: Identifiable {
         self.vehiclePID = vehiclePID
         self.misfireCylinder = misfireCylinder
         self.transmissionGauge = transmissionGauge
+        self.pcmField = pcmField
+    }
+
+    init(_ field: HondaPCMReadingField, keywords: String) {
+        let note = field == .oilWarning ? HondaPCMReadingField.oilVerificationNote : HondaPCMReadingField.knockReferenceNote
+        self.init(field.rawValue, unit: field.unit, keywords: keywords, note: note, pcmField: field)
     }
 
     init(_ metric: DemoMetric, keywords: String = "") {
@@ -218,6 +279,7 @@ private struct SignalDefinition: Identifiable {
         vehiclePID = nil
         misfireCylinder = nil
         transmissionGauge = nil
+        pcmField = nil
     }
 
     func display(_ value: Double) -> String {
@@ -240,10 +302,7 @@ private struct SignalGroup: Identifiable {
                 "Engine oil pressure", unit: "psi", keywords: "lubrication oil gauge",
                 note: "No verified numeric pressure PID for this vehicle."
             ),
-            .init(
-                "Oil pressure warning switch", unit: "On/Off", keywords: "lubrication warning light",
-                note: "Main low-oil-pressure warning. FIXD read unverified."
-            ),
+            .init(.oilWarning, keywords: "lubrication warning light switch on off"),
             .init(
                 "VTEC oil-pressure switch", unit: "On/Off", keywords: "rocker arm valve timing vtec pres sw",
                 note: "Rocker-arm switch in Honda HDS. FIXD read unverified."
@@ -254,7 +313,9 @@ private struct SignalGroup: Identifiable {
             ),
             .init(.load),
             .init(.ignition, keywords: "spark timing advance"),
-            .init("Knock correction", unit: "°", keywords: "ignition retard detonation"),
+            .init(.knockAdvance, keywords: "ignition knock correction detonation"),
+            .init(.knockRetard, keywords: "ignition knock correction detonation"),
+            .init(.knockControlFactor, keywords: "ignition knock correction detonation factor"),
             .init("Cylinder 1 misfire count", unit: "Count", misfireCylinder: 1),
             .init("Cylinder 2 misfire count", unit: "Count", misfireCylinder: 2),
             .init("Cylinder 3 misfire count", unit: "Count", misfireCylinder: 3),

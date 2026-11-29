@@ -201,6 +201,7 @@ final class FIXDLiveSession {
         let hondaReply: String
         let transmissionDataReply: String?
         let additionalReadsConfirmed: Int?
+        let pcmReadings: HondaPCMReadingsSnapshot?
     }
 
     /// Temporarily forces standard ISO 14230-4 (fast init), then restores the usual adapter settings.
@@ -302,18 +303,29 @@ final class FIXDLiveSession {
                 )
             }
 
+            var matchesOilWarningPCM = false
+            if case .pcmCapture = check, probe == .powertrain {
+                let identification = try await readModuleRecord(
+                    .hondaModuleRead(.pcmIdentification), label: "PCM identification", trace: trace
+                )
+                matchesOilWarningPCM = ELMResponseParser.matchesMDXOilWarningPCM(identificationReply: identification)
+                trace(matchesOilWarningPCM
+                      ? "The PCM identification matches the tested MDX oil warning profile."
+                      : "The PCM identification did not confirm the MDX oil warning profile.")
+            }
+
             let request = DiagnosticRequest.hondaData(probe)
             var reply = try await readModuleRecord(request, label: "Honda read", trace: trace)
-            if case .pcmCapture = check, probe == .powertrain {
-                if let bit = ELMResponseParser.pcmOilPressureSwitchCandidateBit(reply: reply) {
-                    trace("Oil warning switch candidate, raw 2661 bit: \(bit). Field mapping and polarity await vehicle verification.")
-                } else {
-                    trace("The 2661 reply did not provide a usable oil warning switch candidate bit.")
-                }
-                additionalReadsConfirmed = try await testAdditionalReads(
-                    [.pcmRockerArmSwitches, .pcmKnock],
+            var pcmReadings: HondaPCMReadingsSnapshot?
+            if case .pcmCapture(_, let observedLamp) = check, probe == .powertrain {
+                let result = try await capturePCMReadings(
+                    oilReply: reply,
+                    matchesOilWarningPCM: matchesOilWarningPCM,
+                    observedLamp: observedLamp,
                     trace: trace
                 )
+                additionalReadsConfirmed = result.confirmed
+                pcmReadings = result.snapshot
             }
             if check == .comparePCMOutput, probe == .powertrain, Self.endedEarly(reply, for: request) {
                 // Change only ASCII output spacing to test whether reply size affects truncation.
@@ -364,7 +376,8 @@ final class FIXDLiveSession {
                 directedControl: directedControl,
                 hondaReply: reply,
                 transmissionDataReply: transmissionDataReply,
-                additionalReadsConfirmed: additionalReadsConfirmed
+                additionalReadsConfirmed: additionalReadsConfirmed,
+                pcmReadings: pcmReadings
             )
         } catch {
             // A timed-out request or failed restore must not leave a usable targeted header.
@@ -390,11 +403,65 @@ final class FIXDLiveSession {
         return responders
     }
 
-    private func testAdditionalReads(_ reads: [HondaModuleRead], trace: (String) -> Void) async throws -> Int {
+    private func capturePCMReadings(
+        oilReply: String,
+        matchesOilWarningPCM: Bool,
+        observedLamp: OilWarningLamp,
+        trace: (String) -> Void
+    ) async throws -> (confirmed: Int, snapshot: HondaPCMReadingsSnapshot?) {
+        var oilWarningActive: Bool?
+        if let bit = ELMResponseParser.pcmOilPressureSwitchCandidateBit(reply: oilReply) {
+            trace("Oil warning switch, raw 2661 bit: \(bit).")
+            // The dash light was on for raw 1 and off for raw 0 in the MDX profile captures.
+            let state = bit == 1
+            if !matchesOilWarningPCM {
+                trace("The oil pressure warning state is unavailable for this PCM identification.")
+            } else if observedLamp != .notRecorded, (observedLamp == .on) != state {
+                trace("The recorded dash light disagreed with the PCM warning indication. The On/Off result is unavailable.")
+            } else {
+                oilWarningActive = state
+                trace("Oil pressure warning (2011 MDX profile): " + (state ? "On" : "Off"))
+            }
+        } else {
+            trace("The 2661 reply did not provide a usable oil warning switch bit.")
+        }
+
+        var knock: HondaPCMKnockReadings?
+        let confirmed = try await testAdditionalReads(
+            [.pcmRockerArmSwitches, .pcmKnock],
+            trace: trace
+        ) { read, reply in
+            if read == .pcmKnock {
+                knock = ELMResponseParser.pcmKnockReferenceReadings(reply: reply)
+            }
+        }
+        if let knock {
+            trace(String(format: "Knock reference: %.2f° advance, %.2f° retard, control factor %.3f (%d of 57 payload bytes).",
+                         knock.advanceDegrees, knock.retardDegrees, knock.controlFactor, knock.receivedPayloadBytes))
+        } else {
+            trace("The 2662 reply did not provide usable knock reference fields.")
+        }
+
+        guard oilWarningActive != nil || knock != nil else { return (confirmed, nil) }
+        let snapshot = HondaPCMReadingsSnapshot(
+            capturedAt: .now,
+            ecu: HondaModuleProbe.powertrain.responseCANID,
+            oilWarningActive: oilWarningActive,
+            knock: knock
+        )
+        return (confirmed, snapshot)
+    }
+
+    private func testAdditionalReads(
+        _ reads: [HondaModuleRead],
+        trace: (String) -> Void,
+        onReply: (HondaModuleRead, String) -> Void = { _, _ in }
+    ) async throws -> Int {
         var confirmed = 0
         for read in reads {
             let request = DiagnosticRequest.hondaModuleRead(read)
             let reply = try await readModuleRecord(request, label: "Honda read test", trace: trace)
+            onReply(read, reply)
             if let response = try? ELMResponseParser.parse(reply, for: request).first,
                case .manufacturerData = response.outcome {
                 confirmed += 1

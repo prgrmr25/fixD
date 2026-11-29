@@ -42,6 +42,13 @@ struct FIXDMisfireSnapshot {
     let status: String
 }
 
+struct HondaPCMReadingsSnapshot {
+    let capturedAt: Date
+    let ecu: String
+    let oilWarningActive: Bool?
+    let knock: HondaPCMKnockReadings?
+}
+
 struct HondaTransmissionCapture {
     let distinctionCode: String
     let dataStatus: String
@@ -88,6 +95,7 @@ enum FIXDReadScan {
     }
 
     enum ModuleOutcome {
+        case pcmCapture(confirmed: Int, snapshot: HondaPCMReadingsSnapshot?)
         case additionalReads(confirmed: Int, transmissionResult: HondaModuleProbeResult?)
         case response(HondaModuleProbeResult)
         case noResponse(HondaStandardControlStatus?)
@@ -356,6 +364,9 @@ enum FIXDReadScan {
             trace: trace
         )
         if probe == .powertrain, let confirmed = reply.additionalReadsConfirmed {
+            if case .pcmCapture = check {
+                return .pcmCapture(confirmed: confirmed, snapshot: reply.pcmReadings)
+            }
             return .additionalReads(confirmed: confirmed, transmissionResult: nil)
         }
         let capturedAt = Date.now

@@ -38,7 +38,8 @@ struct GarageSignalApp: App {
                         telemetry: telemetry,
                         vehicle: bridge.vehicle,
                         misfireSnapshot: bridge.misfireScanResult,
-                        transmissionCapture: transmissionCapture
+                        transmissionCapture: transmissionCapture,
+                        pcmSnapshot: bridge.pcmReadingsSnapshot
                     )
                 }
                 .tabItem { Label("Signals", systemImage: "list.bullet") }

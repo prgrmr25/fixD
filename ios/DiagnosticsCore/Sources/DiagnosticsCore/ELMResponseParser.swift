@@ -123,9 +123,19 @@ public enum ELMResponseError: LocalizedError, Equatable {
     }
 }
 
+/// Honda-family reference readings from a verified prefix of the PCM knock record.
+public struct HondaPCMKnockReadings: Equatable, Sendable {
+    public let advanceDegrees: Double
+    public let retardDegrees: Double
+    public let controlFactor: Double
+    public let receivedPayloadBytes: Int
+    public let isPartial: Bool
+}
+
 /// Parses one completed ELM-style reply from an ISO 15765-4 CAN session with
 /// headers and ISO-TP PCI bytes visible. Spaces and a final prompt are optional.
 public enum ELMResponseParser {
+    private static let hondaPCMPayloadLength = 57
     private static let adapterStatuses: Set<String> = [
         "?", "OK", "STOPPED", "UNABLE TO CONNECT", "BUS BUSY", "BUS ERROR",
         "BUS INIT: ERROR", "CAN ERROR", "BUFFER FULL", "DATA ERROR", "<DATA ERROR",
@@ -145,30 +155,57 @@ public enum ELMResponseParser {
         }
     }
 
+    /// The CANFI ECUID signature of the MDX PCM used for the dash oil warning comparison.
+    public static func matchesMDXOilWarningPCM(identificationReply: String) -> Bool {
+        let request = DiagnosticRequest.hondaModuleRead(.pcmIdentification)
+        guard let response = try? parse(identificationReply, for: request).first,
+              case .manufacturerData(let body) = response.outcome else { return false }
+        return body.prefix(5).elementsEqual([0x40, 0x10, 0x20, 0x00, 0x01])
+    }
+
     /// Reports raw bit evidence from a prompt-delimited PCM 2661 exchange, without decoding a switch state.
     /// A validated initial segment can provide the bit while the strict parser still rejects the incomplete record.
     public static func pcmOilPressureSwitchCandidateBit(reply: String) -> UInt8? {
-        var candidate: UInt8?
+        let payloadOffset = 3 + 15
+        guard let payload = receivedPCMRecordPrefix(reply: reply, for: .hondaData(.powertrain)),
+              payload.indices.contains(payloadOffset) else { return nil }
+        return (payload[payloadOffset] & 0x10) >> 4
+    }
+
+    /// Applies Honda-family conversions to the validated PCM 2662 bytes inside one prompt-delimited reply.
+    public static func pcmKnockReferenceReadings(reply: String) -> HondaPCMKnockReadings? {
+        let bodyStart = 3
+        guard let payload = receivedPCMRecordPrefix(reply: reply, for: .hondaModuleRead(.pcmKnock)),
+              payload.indices.contains(bodyStart + 10) else { return nil }
+        return HondaPCMKnockReadings(
+            advanceDegrees: Double(payload[bodyStart + 7]) * 0.234,
+            retardDegrees: Double(payload[bodyStart + 8]) * 0.5,
+            controlFactor: Double(payload[bodyStart + 10]) / 128,
+            receivedPayloadBytes: payload.count,
+            isPartial: payload.count < hondaPCMPayloadLength
+        )
+    }
+
+    private static func receivedPCMRecordPrefix(reply: String, for request: DiagnosticRequest) -> [UInt8]? {
+        var payload: [UInt8]?
         do {
-            let responses = try parseReply(reply, for: .hondaData(.powertrain), limitingToResponder: nil) {
+            let responses = try parseReply(reply, for: request, limitingToResponder: nil) {
                 _, transfer, precedingResponse in
-                guard precedingResponse == nil else { return }
-                candidate = oilPressureSwitchBit(in: transfer.payload, declaredLength: transfer.length)
+                guard precedingResponse == nil, transfer.length == hondaPCMPayloadLength else { return }
+                payload = transfer.payload
             }
-            guard responses.count == 1, let response = responses.first else { return nil }
-            return oilPressureSwitchBit(in: response.payload, declaredLength: response.payload.count)
+            guard responses.count == 1, let response = responses.first,
+                  response.payload.count == hondaPCMPayloadLength else { return nil }
+            payload = response.payload
         } catch ELMResponseError.incompleteTransport {
-            return candidate
+            // Only the parser's validated initial transfer can supply this prefix.
         } catch {
             return nil
         }
-    }
 
-    private static func oilPressureSwitchBit(in payload: [UInt8], declaredLength: Int) -> UInt8? {
-        let payloadOffset = 18 // Three response header bytes plus data body offset 15.
-        guard declaredLength == 57, payload.count > payloadOffset,
-              payload.starts(with: [0x62, 0x26, 0x61]) else { return nil }
-        return (payload[payloadOffset] & 0x10) >> 4
+        let expectedHeader: [UInt8] = [0x62] + request.requestPayload.dropFirst()
+        guard let payload, payload.starts(with: expectedHeader) else { return nil }
+        return payload
     }
 
     private static func parseReply(
