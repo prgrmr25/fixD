@@ -343,6 +343,7 @@ enum FIXDReadScan {
         _ probe: HondaModuleProbe,
         using session: FIXDLiveSession,
         connection: Connection,
+        comparePCMOutput: Bool,
         trace: (String) -> Void
     ) async throws -> ModuleOutcome {
         guard connection.sessionID == ObjectIdentifier(session) else { throw Failure.mismatchedConnection }
@@ -350,6 +351,7 @@ enum FIXDReadScan {
         let reply = try await session.readModule(
             probe,
             checkDirectedOBD: connection.responders.contains(probe.responseCANID),
+            comparePCMOutput: comparePCMOutput,
             trace: trace
         )
         let capturedAt = Date.now

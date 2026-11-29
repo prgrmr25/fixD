@@ -337,6 +337,21 @@ private struct ModuleDetailsView: View {
                     .buttonStyle(.borderedProminent)
                     .disabled(!bridge.canStartModuleProbe)
                     .accessibilityIdentifier("scan-module")
+
+                    if probe == .powertrain {
+                        VStack(alignment: .leading, spacing: 6) {
+                            Button("Compare PCM reply formatting", systemImage: "text.alignleft") {
+                                bridge.scanModule(.powertrain, comparePCMOutput: true)
+                            }
+                            .buttonStyle(.bordered)
+                            .disabled(!bridge.canStartModuleProbe)
+                            .accessibilityIdentifier("compare-pcm-output")
+
+                            Text("Compares compact and spaced replies. If FIXD stops responding, reconnect before scanning again.")
+                                .font(.caption)
+                                .foregroundStyle(GarageTheme.mutedText)
+                        }
+                    }
                 } else {
                     Button("Connect to FIXD", systemImage: "antenna.radiowaves.left.and.right", action: onOpenAdapter)
                         .buttonStyle(.borderedProminent)

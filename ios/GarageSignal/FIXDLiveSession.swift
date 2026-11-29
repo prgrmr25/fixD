@@ -244,6 +244,7 @@ final class FIXDLiveSession {
     func readModule(
         _ probe: HondaModuleProbe,
         checkDirectedOBD: Bool,
+        comparePCMOutput: Bool,
         trace: (String) -> Void
     ) async throws -> ModuleExchange {
         guard case .ready = phase else { throw terminalFailure ?? Failure.notReady }
@@ -270,7 +271,7 @@ final class FIXDLiveSession {
             try await configureModuleReceiveWindow(trace: trace)
             let request = DiagnosticRequest.hondaData(probe)
             var reply = try await readModuleRecord(request, label: "Honda read", trace: trace)
-            if probe == .powertrain, Self.endedEarly(reply, for: request) {
+            if comparePCMOutput, probe == .powertrain, Self.endedEarly(reply, for: request) {
                 // Change only ASCII output spacing to test whether reply size affects truncation.
                 // The directed address, receive timing, and flow control stay the same.
                 if try await selectModuleSetting("ATS1", optional: true, trace: trace) {
@@ -372,6 +373,16 @@ final class FIXDLiveSession {
         let prompt = capture.promptOffset.map { "prompt at byte offset \($0)" } ?? "no prompt observed"
         var report = "\(label) Bluetooth trace: \(capture.totalBytes) bytes in \(capture.notificationCount) notifications"
         report += " (first sizes: [\(sizes)]), \(prompt), \(capture.trailingByteCount) bytes after prompt."
+        if !capture.unpromptedBytes.isEmpty {
+            let output = capture.unpromptedBytes.map { byte in
+                if (0x20...0x7E).contains(byte) || [0x09, 0x0A, 0x0D].contains(byte) {
+                    return String(UnicodeScalar(byte))
+                }
+                return String(format: "\\x%02X", Int(byte))
+            }.joined()
+            let label = "Unterminated adapter text (first \(capture.unpromptedBytes.count) bytes)"
+            report += "\n" + traceLine(label, reply: output)
+        }
         if !capture.trailingBytes.isEmpty {
             let preview = capture.trailingBytes.map { String(format: "%02X", Int($0)) }.joined(separator: " ")
             report += "\nTrailing bytes (up to 96): \(preview)"

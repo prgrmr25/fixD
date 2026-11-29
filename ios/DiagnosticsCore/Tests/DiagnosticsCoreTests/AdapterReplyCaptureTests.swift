@@ -13,6 +13,7 @@ final class AdapterReplyCaptureTests: XCTestCase {
         XCTAssertEqual(capture.notificationCount, 2)
         XCTAssertEqual(capture.totalBytes, 9)
         XCTAssertNil(capture.promptOffset)
+        XCTAssertEqual(capture.unpromptedBytes, Array("18DAF111\r".utf8))
         XCTAssertEqual(capture.trailingByteCount, 0)
         XCTAssertEqual(capture.trailingBytes, [])
     }
@@ -28,8 +29,27 @@ final class AdapterReplyCaptureTests: XCTestCase {
         XCTAssertEqual(capture.notificationCount, 3)
         XCTAssertEqual(capture.totalBytes, 11)
         XCTAssertEqual(capture.promptOffset, 4)
+        XCTAssertTrue(capture.unpromptedBytes.isEmpty)
         XCTAssertEqual(capture.trailingByteCount, 6)
         XCTAssertEqual(capture.trailingBytes, Array("28AB\r>".utf8))
+    }
+
+    func testRetainsUnterminatedOutputWithTheFieldNotificationSizes() {
+        // Synthetic bytes exercise the field report's 14 full notifications and final fragment.
+        let bytes = (0..<293).map { UInt8(0x30 + ($0 % 10)) }
+        var capture = AdapterReplyCapture()
+        for start in stride(from: 0, to: bytes.count, by: 20) {
+            capture.record(Array(bytes[start..<min(start + 20, bytes.count)]))
+        }
+        XCTAssertEqual(capture.unpromptedBytes, bytes)
+        XCTAssertEqual(capture.totalBytes, 293)
+        XCTAssertEqual(capture.notificationCount, 15)
+        XCTAssertNil(capture.promptOffset)
+
+        let remainder = Array(repeating: UInt8(0x41), count: 400)
+        capture.record(remainder)
+        XCTAssertEqual(capture.totalBytes, 693)
+        XCTAssertEqual(capture.unpromptedBytes, Array((bytes + remainder).prefix(512)))
     }
 
     func testCountsAllNotificationsAndTrailingBytesBeyondStoredLimits() {

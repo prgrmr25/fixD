@@ -37,6 +37,8 @@ final class GarageSignalUITests: XCTestCase {
         app.buttons["pcm"].tap()
         let pcm = app.navigationBars["Engine and PCM"]
         XCTAssertTrue(pcm.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["connect-module-fixd"].exists)
+        XCTAssertFalse(app.buttons["compare-pcm-output"].exists)
         let misfireConnect = app.buttons["connect-misfire-fixd"]
         for _ in 0..<4 where !misfireConnect.isHittable {
             app.scrollViews.firstMatch.swipeUp()

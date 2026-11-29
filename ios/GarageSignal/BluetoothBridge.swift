@@ -329,10 +329,10 @@ final class BluetoothBridge: NSObject, ObservableObject {
 
     private enum ScanMode: Equatable {
         case snapshot, continuous, misfire, shawdKLine
-        case module(HondaModuleProbe)
+        case module(HondaModuleProbe, comparePCMOutput: Bool)
 
         var moduleProbe: HondaModuleProbe? {
-            if case .module(let probe) = self { return probe }
+            if case .module(let probe, _) = self { return probe }
             return nil
         }
     }
@@ -370,9 +370,9 @@ final class BluetoothBridge: NSObject, ObservableObject {
 
     var canStartModuleProbe: Bool { canStartLiveScan }
 
-    func scanModule(_ probe: HondaModuleProbe) {
+    func scanModule(_ probe: HondaModuleProbe, comparePCMOutput: Bool = false) {
         guard canStartModuleProbe else { return }
-        startScan(mode: .module(probe))
+        startScan(mode: .module(probe, comparePCMOutput: comparePCMOutput))
     }
 
     func scanSHAWDKLine() {
@@ -423,7 +423,7 @@ final class BluetoothBridge: NSObject, ObservableObject {
                 session = try FIXDLiveSession(peripheral: selected, receive: endpoints.receive, transmit: endpoints.transmit)
             } catch {
                 liveScanStatus = error.localizedDescription
-                if case .module(let probe) = mode {
+                if let probe = mode.moduleProbe {
                     moduleProbeStatus[probe] = error.localizedDescription
                 } else if mode == .shawdKLine {
                     shawdKLineStatus = error.localizedDescription
@@ -437,7 +437,7 @@ final class BluetoothBridge: NSObject, ObservableObject {
         isStopRequested = false
         scanMode = mode
         scanTrace = []
-        if case .module(let probe) = mode {
+        if let probe = mode.moduleProbe {
             moduleProbeResult[probe] = nil
             moduleProbeReport[probe] = nil
             diagnosticConnection = nil
@@ -519,7 +519,8 @@ final class BluetoothBridge: NSObject, ObservableObject {
                     guard liveSession === session, !Task.isCancelled else { return }
                     scanTrace.append(entry)
                 }
-            case .module(let probe):
+            case .module(let probe, let comparePCMOutput):
+                if comparePCMOutput { scanTrace.append("Scan: PCM output comparison") }
                 scanTrace.append("Protocol: " + connection.vehicleProtocol)
                 scanTrace.append("Standard responders before scan: " + connection.responders.joined(separator: ", "))
                 guard connection.supportsHondaModuleProbes else {
@@ -529,7 +530,12 @@ final class BluetoothBridge: NSObject, ObservableObject {
                 setScanStatus("Waiting for the targeted module’s reply…")
                 // The module read restores adapter defaults. The next scan verifies fresh CAN settings.
                 diagnosticConnection = nil
-                let outcome = try await FIXDReadScan.readModule(probe, using: session, connection: connection) { entry in
+                let outcome = try await FIXDReadScan.readModule(
+                    probe,
+                    using: session,
+                    connection: connection,
+                    comparePCMOutput: comparePCMOutput
+                ) { entry in
                     guard liveSession === session, !Task.isCancelled else { return }
                     scanTrace.append(entry)
                 }
@@ -644,7 +650,7 @@ final class BluetoothBridge: NSObject, ObservableObject {
 
     private func setScanStatus(_ message: String) {
         liveScanStatus = message
-        if case .module(let probe) = scanMode {
+        if let probe = scanMode?.moduleProbe {
             moduleProbeStatus[probe] = message
         } else if scanMode == .shawdKLine {
             shawdKLineStatus = message
