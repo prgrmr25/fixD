@@ -16,6 +16,8 @@ PCM reports include receive notification sizes and the adapter prompt position. 
 
 Separate PCM and transmission actions run fixed, read-only CAN tests. The PCM action reads identifiers 2600 and 2660 with the same addressing and receive settings as 2661. The transmission action uses its established 2200 and 2201 exchange as the baseline for candidate solenoid and switch reads 2220 and 2221. A valid candidate reply requires the expected responder, response identifier, and complete payload length. The shareable report records each attempt and CAN restore. Candidate data stays raw pending on-vehicle validation.
 
+Engine and PCM also offers a parked oil switch, VTEC, and knock capture. The saved report records the selected engine condition, dash oil warning light observation, the 2661 oil-switch candidate bit when validated on the received CAN sequence, and separate fixed 2612 and 2662 read attempts. The raw 2661 bit can be retained in the report when its verified prefix reaches the field. Dashboard readings still need complete validated records and confirmed field mappings.
+
 DiagnosticsCore decodes complete SAE J1979 service 01 payloads. Replay tests exercise RPM, vehicle speed, coolant, paged capabilities, oil temperature, module voltage, ignition advance, and both banks of fuel trims.
 
 ## Build

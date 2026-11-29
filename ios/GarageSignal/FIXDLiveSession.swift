@@ -174,10 +174,26 @@ final class FIXDLiveSession {
         return try await exchange(ASCIIPromptFramer.encode(request), timeout: timeout)
     }
 
+    enum PCMCaptureCondition: String, CaseIterable, Identifiable {
+        case ignitionOnEngineOff = "Ignition on, engine off"
+        case idling = "Engine idling"
+
+        var id: Self { self }
+    }
+
+    enum OilWarningLamp: String, CaseIterable, Identifiable {
+        case on = "On"
+        case off = "Off"
+        case notRecorded = "Not recorded"
+
+        var id: Self { self }
+    }
+
     enum ModuleCheck: Equatable {
         case standard
         case comparePCMOutput
         case additionalReads
+        case pcmCapture(condition: PCMCaptureCondition, oilWarningLamp: OilWarningLamp)
     }
 
     struct ModuleExchange {
@@ -288,6 +304,17 @@ final class FIXDLiveSession {
 
             let request = DiagnosticRequest.hondaData(probe)
             var reply = try await readModuleRecord(request, label: "Honda read", trace: trace)
+            if case .pcmCapture = check, probe == .powertrain {
+                if let bit = ELMResponseParser.pcmOilPressureSwitchCandidateBit(reply: reply) {
+                    trace("Oil warning switch candidate, raw 2661 bit: \(bit). Field mapping and polarity await vehicle verification.")
+                } else {
+                    trace("The 2661 reply did not provide a usable oil warning switch candidate bit.")
+                }
+                additionalReadsConfirmed = try await testAdditionalReads(
+                    [.pcmRockerArmSwitches, .pcmKnock],
+                    trace: trace
+                )
+            }
             if check == .comparePCMOutput, probe == .powertrain, Self.endedEarly(reply, for: request) {
                 // Change only ASCII output spacing to test whether reply size affects truncation.
                 // The directed address, receive timing, and flow control stay the same.
@@ -323,7 +350,12 @@ final class FIXDLiveSession {
             }
 
             let responders = try await restoreStandardConnection(trace: trace)
-            if check == .additionalReads, responders.isEmpty { throw Failure.standardCANRestoreUnverified }
+            if responders.isEmpty {
+                switch check {
+                case .additionalReads, .pcmCapture: throw Failure.standardCANRestoreUnverified
+                case .standard, .comparePCMOutput: break
+                }
+            }
 
             try Task.checkCancellation()
             guard case .configuring = phase else { throw terminalFailure ?? Failure.notReady }
@@ -375,7 +407,8 @@ final class FIXDLiveSession {
         let bytes = ASCIIPromptFramer.encode(request)
         let command = String(decoding: bytes.dropLast(), as: UTF8.self)
         switch request {
-        case .hondaData(.powertrain), .hondaModuleRead(.pcmIdentification), .hondaModuleRead(.pcmSameLengthControl):
+        case .hondaData(.powertrain), .hondaModuleRead(.pcmIdentification), .hondaModuleRead(.pcmSameLengthControl),
+             .hondaModuleRead(.pcmRockerArmSwitches), .hondaModuleRead(.pcmKnock):
             pcmReplyCapture = AdapterReplyCapture()
         default:
             break

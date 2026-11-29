@@ -380,6 +380,14 @@ final class BluetoothBridge: NSObject, ObservableObject {
         startScan(mode: .module(probe, check: .additionalReads))
     }
 
+    func capturePCMData(
+        condition: FIXDLiveSession.PCMCaptureCondition,
+        oilWarningLamp: FIXDLiveSession.OilWarningLamp
+    ) {
+        guard canStartModuleProbe else { return }
+        startScan(mode: .module(.powertrain, check: .pcmCapture(condition: condition, oilWarningLamp: oilWarningLamp)))
+    }
+
     func scanSHAWDKLine() {
         startScan(mode: .shawdKLine)
     }
@@ -529,6 +537,10 @@ final class BluetoothBridge: NSObject, ObservableObject {
                 case .standard: break
                 case .comparePCMOutput: scanTrace.append("Scan: PCM output comparison")
                 case .additionalReads: scanTrace.append("Scan: Additional directed read tests")
+                case .pcmCapture(let condition, let oilWarningLamp):
+                    scanTrace.append("Scan: Oil switch, VTEC and knock capture")
+                    scanTrace.append("Operating condition (reported): " + condition.rawValue)
+                    scanTrace.append("Dash oil warning light (observed): " + oilWarningLamp.rawValue)
                 }
                 scanTrace.append("Protocol: " + connection.vehicleProtocol)
                 scanTrace.append("Standard responders before scan: " + connection.responders.joined(separator: ", "))
@@ -552,7 +564,11 @@ final class BluetoothBridge: NSObject, ObservableObject {
                 switch outcome {
                 case .additionalReads(let confirmed, let transmissionResult):
                     moduleProbeResult[probe] = transmissionResult
-                    message = "\(confirmed) of 2 test reads returned complete records. Share Module Scan has the details."
+                    if case .pcmCapture = check {
+                        message = "PCM capture finished. \(confirmed) of 2 VTEC and knock reads returned complete records. Share Module Scan has the details."
+                    } else {
+                        message = "\(confirmed) of 2 test reads returned complete records. Share Module Scan has the details."
+                    }
                 case .response(let result):
                     moduleProbeResult[probe] = result
                     if result.transmission != nil {

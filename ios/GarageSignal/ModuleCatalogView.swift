@@ -245,6 +245,8 @@ private struct ModuleDetailsView: View {
     @ObservedObject var vehicle: VehicleTelemetry
     @ObservedObject var bridge: BluetoothBridge
     let onOpenAdapter: () -> Void
+    @State private var pcmCaptureCondition: FIXDLiveSession.PCMCaptureCondition?
+    @State private var pcmOilWarningLamp: FIXDLiveSession.OilWarningLamp = .notRecorded
 
     private var isEngine: Bool { module.id == "pcm" }
 
@@ -317,6 +319,12 @@ private struct ModuleDetailsView: View {
         }
         .navigationTitle(module.name)
         .navigationBarTitleDisplayMode(.inline)
+        .onChange(of: vehicle.isAdapterConnected) { _, isConnected in
+            if !isConnected {
+                pcmCaptureCondition = nil
+                pcmOilWarningLamp = .notRecorded
+            }
+        }
     }
 
     private func moduleScan(_ probe: HondaModuleProbe) -> some View {
@@ -374,6 +382,8 @@ private struct ModuleDetailsView: View {
                                 .font(.caption)
                                 .foregroundStyle(GarageTheme.mutedText)
                         }
+
+                        pcmOilAndKnockCapture
                     }
                 } else {
                     Button("Connect to FIXD", systemImage: "antenna.radiowaves.left.and.right", action: onOpenAdapter)
@@ -425,6 +435,52 @@ private struct ModuleDetailsView: View {
                 }
             }
         }
+    }
+
+    private var pcmOilAndKnockCapture: some View {
+        DisclosureGroup("Oil switch and knock capture") {
+            VStack(alignment: .leading, spacing: 8) {
+                Text("Pairs your dash light observation with read-only PCM replies for the oil warning switch, VTEC, and knock. Pressure in PSI requires a separate measurement.")
+                    .font(.caption)
+                    .foregroundStyle(GarageTheme.mutedText)
+
+                Picker("Parked operating condition", selection: $pcmCaptureCondition) {
+                    Text("Select condition").tag(nil as FIXDLiveSession.PCMCaptureCondition?)
+                    ForEach(FIXDLiveSession.PCMCaptureCondition.allCases) { condition in
+                        Text(condition.rawValue).tag(Optional(condition))
+                    }
+                }
+                .pickerStyle(.menu)
+                .accessibilityIdentifier("pcm-capture-condition")
+
+                Picker("Oil warning light observed", selection: $pcmOilWarningLamp) {
+                    ForEach(FIXDLiveSession.OilWarningLamp.allCases) { lamp in
+                        Text(lamp.rawValue).tag(lamp)
+                    }
+                }
+                .pickerStyle(.menu)
+                .accessibilityIdentifier("pcm-oil-warning-lamp")
+                .onChange(of: pcmCaptureCondition) { _, _ in
+                    pcmOilWarningLamp = .notRecorded
+                }
+
+                Button("Capture PCM data", systemImage: "waveform.path") {
+                    guard let condition = pcmCaptureCondition else { return }
+                    bridge.capturePCMData(condition: condition, oilWarningLamp: pcmOilWarningLamp)
+                    pcmCaptureCondition = nil
+                    pcmOilWarningLamp = .notRecorded
+                }
+                .buttonStyle(.bordered)
+                .disabled(!bridge.canStartModuleProbe || pcmCaptureCondition == nil)
+                .accessibilityIdentifier("capture-pcm-data")
+
+                Text("Use Share Module Scan after each capture to save its condition, lamp observation, and results before the next scan.")
+                    .font(.caption)
+                    .foregroundStyle(GarageTheme.mutedText)
+            }
+            .padding(.top, 6)
+        }
+        .accessibilityIdentifier("pcm-oil-knock-capture")
     }
 
     private var shawdKLineCheck: some View {

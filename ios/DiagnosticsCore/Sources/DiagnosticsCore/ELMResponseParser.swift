@@ -140,6 +140,43 @@ public enum ELMResponseParser {
         limitingToResponder responderCANID: String? = nil,
         onIncompleteTransfer: (CANResponder, Int, Int) -> Void = { _, _, _ in }
     ) throws -> [DiagnosticResponse] {
+        try parseReply(reply, for: request, limitingToResponder: responderCANID) { responder, transfer, _ in
+            onIncompleteTransfer(responder, transfer.payload.count, transfer.length)
+        }
+    }
+
+    /// Reports raw bit evidence from a prompt-delimited PCM 2661 exchange, without decoding a switch state.
+    /// A validated initial segment can provide the bit while the strict parser still rejects the incomplete record.
+    public static func pcmOilPressureSwitchCandidateBit(reply: String) -> UInt8? {
+        var candidate: UInt8?
+        do {
+            let responses = try parseReply(reply, for: .hondaData(.powertrain), limitingToResponder: nil) {
+                _, transfer, precedingResponse in
+                guard precedingResponse == nil else { return }
+                candidate = oilPressureSwitchBit(in: transfer.payload, declaredLength: transfer.length)
+            }
+            guard responses.count == 1, let response = responses.first else { return nil }
+            return oilPressureSwitchBit(in: response.payload, declaredLength: response.payload.count)
+        } catch ELMResponseError.incompleteTransport {
+            return candidate
+        } catch {
+            return nil
+        }
+    }
+
+    private static func oilPressureSwitchBit(in payload: [UInt8], declaredLength: Int) -> UInt8? {
+        let payloadOffset = 18 // Three response header bytes plus data body offset 15.
+        guard declaredLength == 57, payload.count > payloadOffset,
+              payload.starts(with: [0x62, 0x26, 0x61]) else { return nil }
+        return (payload[payloadOffset] & 0x10) >> 4
+    }
+
+    private static func parseReply(
+        _ reply: String,
+        for request: DiagnosticRequest,
+        limitingToResponder responderCANID: String?,
+        onIncompleteTransfer: (CANResponder, Transfer, DiagnosticResponse?) -> Void
+    ) throws -> [DiagnosticResponse] {
         guard reply.utf8.count <= 16_385, reply.utf8.allSatisfy({
             (0x20...0x7E).contains($0) || $0 == 0x09 || $0 == 0x0A || $0 == 0x0D
         }) else { throw ELMResponseError.malformedReply }
@@ -200,7 +237,7 @@ public enum ELMResponseParser {
         }
         return try order.map { responder in
             if let transfer = transfers[responder] {
-                onIncompleteTransfer(responder, transfer.payload.count, transfer.length)
+                onIncompleteTransfer(responder, transfer, responses[responder])
                 throw ELMResponseError.incompleteTransport(responder: responder)
             }
             guard let response = responses[responder] else {
