@@ -229,7 +229,7 @@ final class FIXDLiveSession {
         case .noData:
             return "The standard K-line request returned no data. SH-AWD communication remains unverified."
         case .initializationFailed:
-            return "FIXD could not initialize the standard K-line session."
+            return "FIXD reported that standard K-line initialization failed."
         case .unrecognized:
             return "The adapter reply could not be verified as a standard K-line response."
         case .canResponse(let responders):
@@ -271,10 +271,10 @@ final class FIXDLiveSession {
             let request = DiagnosticRequest.hondaData(probe)
             var reply = try await readModuleRecord(request, label: "Honda read", trace: trace)
             if probe == .powertrain, Self.endedEarly(reply, for: request) {
-                // Change only the adapter's long-message setting for this retry.
-                // Both attempts use the same receive timer and automatic flow control.
-                if try await selectModuleSetting("ATAL", optional: true, trace: trace) {
-                    let candidate = try await readModuleRecord(request, label: "Long-message Honda retry", trace: trace)
+                // Change only ASCII output spacing to test whether reply size affects truncation.
+                // The directed address, receive timing, and flow control stay the same.
+                if try await selectModuleSetting("ATS1", optional: true, trace: trace) {
+                    let candidate = try await readModuleRecord(request, label: "Spaced Honda retry", trace: trace)
                     if let first = try? ELMResponseParser.parse(candidate, for: request).first,
                        case .manufacturerData = first.outcome {
                         reply = candidate
@@ -282,7 +282,7 @@ final class FIXDLiveSession {
                         trace("The retry did not return a complete record. The original incomplete reply was retained.")
                     }
                 } else {
-                    trace("The adapter declined long-message mode. The original incomplete reply was retained.")
+                    trace("The adapter declined spaced output. The original incomplete reply was retained.")
                 }
             }
             var transmissionDataReply: String?

@@ -215,8 +215,10 @@ final class ELMResponseParserTests: XCTestCase {
             "18DAF111 2\(sequence) B0 B1 B2 B3 B4 B5 B6"
         }
         let incomplete = ([firstFrame] + initialConsecutiveFrames).joined(separator: "\r")
-        XCTAssertThrowsError(try ELMResponseParser.parse(incomplete + "\r>", for: request)) { error in
-            XCTAssertEqual(error as? ELMResponseError, .incompleteTransport(responder: responder))
+        for capture in [incomplete, incomplete.replacingOccurrences(of: " ", with: "")] {
+            XCTAssertThrowsError(try ELMResponseParser.parse(capture + "\r>", for: request)) { error in
+                XCTAssertEqual(error as? ELMResponseError, .incompleteTransport(responder: responder))
+            }
         }
 
         let complete = incomplete + "\r18DAF111 28 C0 C1 55 55 55 55 55\r>"

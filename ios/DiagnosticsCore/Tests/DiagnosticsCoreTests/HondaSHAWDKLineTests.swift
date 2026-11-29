@@ -32,6 +32,11 @@ final class HondaSHAWDKLineTests: XCTestCase {
         XCTAssertEqual(HondaSHAWDKLine.classifyStandardReply("BUS INIT: ...ERROR"), .initializationFailed)
         XCTAssertEqual(HondaSHAWDKLine.classifyStandardReply("UNABLE TO CONNECT"), .initializationFailed)
         XCTAssertEqual(HondaSHAWDKLine.classifyStandardReply("OK"), .unrecognized)
+        XCTAssertEqual(HondaSHAWDKLine.classifyStandardReply("ERROR"), .unrecognized)
+        let splitFailure = "0100\rBUS INIT: \rERROR\r>"
+        XCTAssertEqual(HondaSHAWDKLine.assessStandardProbe(reply: splitFailure, protocolAfterRead: "5"), .initializationFailed)
+        XCTAssertEqual(HondaSHAWDKLine.assessStandardProbe(reply: splitFailure, protocolAfterRead: "7"), .protocolUnconfirmed)
+        XCTAssertEqual(HondaSHAWDKLine.classifyStandardReply("BUS INIT: ...\rERROR\r>"), .initializationFailed)
     }
 
     func testVerifiesTheProbeUsingBothThePostReadProtocolAndTheResponse() {

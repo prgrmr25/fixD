@@ -49,6 +49,9 @@ public enum HondaSHAWDKLine {
            rows[0] == "UNABLETOCONNECT" || (rows[0].hasPrefix("BUSINIT:") && rows[0].hasSuffix("ERROR")) {
             return .initializationFailed
         }
+        if rows == ["BUSINIT:", "ERROR"] || rows == ["BUSINIT:...", "ERROR"] {
+            return .initializationFailed
+        }
         if !rows.isEmpty, rows.allSatisfy(isSupportedPIDResponse) { return .validResponse }
         return .unrecognized
     }
