@@ -177,6 +177,54 @@ final class FIXDLiveSession {
         let transmissionDataReply: String?
     }
 
+    /// Temporarily forces standard ISO 14230-4 (fast init), then restores the usual adapter settings.
+    /// The stock FIXD command transport cannot send the independent DIAG-H candidate as raw bytes.
+    func checkSHAWDKLine(trace: (String) -> Void) async throws -> String {
+        guard case .ready = phase else { throw terminalFailure ?? Failure.notReady }
+        phase = .configuring
+        do {
+            let identity = try await exchange(Array("ATI\r".utf8), timeout: .seconds(5))
+            trace(Self.traceLine("Adapter identity (ATI)", reply: identity))
+
+            let message: String
+            if try await selectModuleSetting("ATSP5", optional: true, trace: trace) {
+                let protocolReply = try await exchange(AdapterCommand.protocolNumber.bytes, timeout: .seconds(5))
+                trace(Self.traceLine("Forced protocol check (ATDPN)", reply: protocolReply))
+                if HondaSHAWDKLine.confirmsForcedFastInit(protocolReply) {
+                    let request = DiagnosticRequest.currentData(.supported01Through20)
+                    let started = DispatchTime.now().uptimeNanoseconds
+                    let reply = try await exchange(ASCIIPromptFramer.encode(request), timeout: .seconds(10))
+                    let milliseconds = (DispatchTime.now().uptimeNanoseconds - started) / 1_000_000
+                    trace(Self.traceLine("Standard K-line read 0100", reply: reply))
+                    trace("K-line exchange completed in \(milliseconds) ms through the adapter prompt.")
+                    switch HondaSHAWDKLine.classifyStandardReply(reply) {
+                    case .validResponse:
+                        message = "A standard K-line ECU replied. SH-AWD communication remains unverified."
+                    case .noData:
+                        message = "The standard K-line request returned no data. SH-AWD communication remains unverified."
+                    case .initializationFailed:
+                        message = "FIXD could not initialize the standard K-line session."
+                    case .unrecognized:
+                        message = "The adapter reply could not be verified as a standard K-line response."
+                    }
+                } else {
+                    message = "FIXD did not confirm forced K-line mode. The vehicle request was skipped."
+                }
+            } else {
+                message = "FIXD did not accept standard K-line protocol selection."
+            }
+
+            try await restoreStandardConnection(trace: trace)
+            try Task.checkCancellation()
+            guard case .configuring = phase else { throw terminalFailure ?? Failure.notReady }
+            phase = .ready
+            return message
+        } catch {
+            invalidate(because: error as? Failure ?? .cancelled)
+            throw error
+        }
+    }
+
     /// Selects one allowlisted module and restores standard configuration before handing the link back.
     func readModule(
         _ probe: HondaModuleProbe,
@@ -231,17 +279,7 @@ final class FIXDLiveSession {
                 )
             }
 
-            try await configureAdapter(AdapterCommand.standardConfiguration)
-            trace("Adapter acknowledged standard configuration restore, including default receive timing.")
-
-            let restored = try await exchange(ASCIIPromptFramer.encode(control), timeout: .seconds(10))
-            trace(Self.traceLine("Functional standard 0100 after restore", reply: restored))
-            let responders = HondaModuleProbe.functionalControlResponders(reply: restored)
-            if responders.isEmpty {
-                trace("No valid standard 29-bit responders confirmed after restore.")
-            } else {
-                trace("Standard responders after restore: " + responders.joined(separator: ", "))
-            }
+            try await restoreStandardConnection(trace: trace)
 
             try Task.checkCancellation()
             guard case .configuring = phase else { throw terminalFailure ?? Failure.notReady }
@@ -255,6 +293,21 @@ final class FIXDLiveSession {
             // A timed-out request or failed restore must not leave a usable targeted header.
             invalidate(because: error as? Failure ?? .cancelled)
             throw error
+        }
+    }
+
+    private func restoreStandardConnection(trace: (String) -> Void) async throws {
+        try await configureAdapter(AdapterCommand.standardConfiguration)
+        trace("Adapter acknowledged standard configuration restore, including default receive timing.")
+
+        let control = DiagnosticRequest.currentData(.supported01Through20)
+        let restored = try await exchange(ASCIIPromptFramer.encode(control), timeout: .seconds(10))
+        trace(Self.traceLine("Functional standard 0100 after restore", reply: restored))
+        let responders = HondaModuleProbe.functionalControlResponders(reply: restored)
+        if responders.isEmpty {
+            trace("No valid standard 29-bit responders confirmed after restore.")
+        } else {
+            trace("Standard responders after restore: " + responders.joined(separator: ", "))
         }
     }
 

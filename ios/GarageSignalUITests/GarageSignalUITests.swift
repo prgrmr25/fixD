@@ -56,7 +56,14 @@ final class GarageSignalUITests: XCTestCase {
         XCTAssertFalse(app.buttons["scan-module"].exists)
         XCTAssertFalse(app.buttons["share-module-scan"].exists)
 
-        app.buttons["connect-module-fixd"].tap()
+        let kLineConnect = app.buttons["connect-shawd-kline"]
+        for _ in 0..<4 where !kLineConnect.isHittable {
+            app.scrollViews.firstMatch.swipeUp()
+        }
+        XCTAssertTrue(kLineConnect.isHittable)
+        XCTAssertFalse(app.buttons["scan-shawd-kline"].exists)
+        XCTAssertFalse(app.buttons["share-shawd-kline"].exists)
+        kLineConnect.tap()
         let inspector = app.navigationBars["Bluetooth Inspector"]
         XCTAssertTrue(inspector.waitForExistence(timeout: 8))
         inspector.buttons.firstMatch.tap()

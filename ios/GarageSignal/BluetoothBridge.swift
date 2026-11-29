@@ -321,12 +321,14 @@ final class BluetoothBridge: NSObject, ObservableObject {
     @Published private(set) var moduleProbeStatus: [HondaModuleProbe: String] = [:]
     @Published private(set) var moduleProbeResult: [HondaModuleProbe: HondaModuleProbeResult] = [:]
     @Published private(set) var moduleProbeReport: [HondaModuleProbe: String] = [:]
+    @Published private(set) var shawdKLineStatus: String?
+    @Published private(set) var shawdKLineReport: String?
     @Published private(set) var misfireScanStatus: String?
     @Published private(set) var misfireScanResult: FIXDMisfireSnapshot?
     @Published private(set) var misfireScanReport: String?
 
     private enum ScanMode: Equatable {
-        case snapshot, continuous, misfire
+        case snapshot, continuous, misfire, shawdKLine
         case module(HondaModuleProbe)
 
         var moduleProbe: HondaModuleProbe? {
@@ -371,6 +373,10 @@ final class BluetoothBridge: NSObject, ObservableObject {
     func scanModule(_ probe: HondaModuleProbe) {
         guard canStartModuleProbe else { return }
         startScan(mode: .module(probe))
+    }
+
+    func scanSHAWDKLine() {
+        startScan(mode: .shawdKLine)
     }
 
     func scanMisfires() {
@@ -419,6 +425,8 @@ final class BluetoothBridge: NSObject, ObservableObject {
                 liveScanStatus = error.localizedDescription
                 if case .module(let probe) = mode {
                     moduleProbeStatus[probe] = error.localizedDescription
+                } else if mode == .shawdKLine {
+                    shawdKLineStatus = error.localizedDescription
                 } else if mode == .misfire {
                     misfireScanStatus = error.localizedDescription
                 }
@@ -434,6 +442,10 @@ final class BluetoothBridge: NSObject, ObservableObject {
             moduleProbeReport[probe] = nil
             diagnosticConnection = nil
             setScanStatus("Preparing a read-only module check…")
+        } else if mode == .shawdKLine {
+            shawdKLineReport = nil
+            diagnosticConnection = nil
+            setScanStatus("Preparing the standard K-line check…")
         } else if mode == .misfire {
             misfireScanResult = nil
             misfireScanReport = nil
@@ -455,7 +467,7 @@ final class BluetoothBridge: NSObject, ObservableObject {
             } else {
                 connection = try await FIXDReadScan.connect(
                     using: session,
-                    discoverAdditionalPIDs: mode.moduleProbe == nil
+                    discoverAdditionalPIDs: mode.moduleProbe == nil && mode != .shawdKLine
                 ) { message in
                     guard liveSession === session, !Task.isCancelled, !isStopRequested else { return }
                     setScanStatus(message)
@@ -494,6 +506,19 @@ final class BluetoothBridge: NSObject, ObservableObject {
                 guard liveSession === session, !Task.isCancelled else { return }
                 misfireScanResult = result
                 message = result.status
+            case .shawdKLine:
+                scanTrace.append("Protocol before check: " + connection.vehicleProtocol)
+                scanTrace.append("Standard responders before check: " + connection.responders.joined(separator: ", "))
+                guard connection.supportsHondaModuleProbes else {
+                    finishLiveScan("The expected 29-bit CAN baseline was not confirmed. The K-line check was skipped.")
+                    return
+                }
+                setScanStatus("Waiting for a standard K-line reply…")
+                diagnosticConnection = nil
+                message = try await session.checkSHAWDKLine { entry in
+                    guard liveSession === session, !Task.isCancelled else { return }
+                    scanTrace.append(entry)
+                }
             case .module(let probe):
                 scanTrace.append("Protocol: " + connection.vehicleProtocol)
                 scanTrace.append("Standard responders before scan: " + connection.responders.joined(separator: ", "))
@@ -539,7 +564,7 @@ final class BluetoothBridge: NSObject, ObservableObject {
                 disconnect(because: "Diagnostic transport closed. " + error.localizedDescription)
             } else if isStopRequested {
                 finishLiveScan("Live readings stopped.")
-            } else if mode.moduleProbe != nil {
+            } else if mode.moduleProbe != nil || mode == .shawdKLine {
                 finishLiveScan("Module scan ended. " + error.localizedDescription)
             } else {
                 finishLiveScan("Vehicle readings stopped. " + error.localizedDescription)
@@ -621,6 +646,8 @@ final class BluetoothBridge: NSObject, ObservableObject {
         liveScanStatus = message
         if case .module(let probe) = scanMode {
             moduleProbeStatus[probe] = message
+        } else if scanMode == .shawdKLine {
+            shawdKLineStatus = message
         } else if scanMode == .misfire {
             misfireScanStatus = message
         }
@@ -639,6 +666,18 @@ final class BluetoothBridge: NSObject, ObservableObject {
                 "Cylinder \($0.key): \($0.value)"
             } ?? []
             misfireScanReport = (summary + counts + scanTrace).joined(separator: "\n")
+            return
+        }
+        if scanMode == .shawdKLine {
+            let summary = [
+                "2011 Acura MDX · SH-AWD pin 7 compatibility check",
+                "Captured: " + Date.now.ISO8601Format(),
+                "Scope: standard ISO 14230-4 fast init and one read-only OBD-II request",
+                "Honda DIAG-H wake candidate: " + HondaSHAWDKLine.wakePacketHex,
+                "Raw DIAG-H transmission requires a verified adapter path.",
+                "Outcome: " + message,
+            ]
+            shawdKLineReport = (summary + scanTrace).joined(separator: "\n")
             return
         }
         guard let probe = scanMode?.moduleProbe else { return }
@@ -721,6 +760,8 @@ final class BluetoothBridge: NSObject, ObservableObject {
         moduleProbeStatus.removeAll()
         moduleProbeResult.removeAll()
         moduleProbeReport.removeAll()
+        shawdKLineStatus = nil
+        shawdKLineReport = nil
         misfireScanStatus = nil
         misfireScanResult = nil
         misfireScanReport = nil

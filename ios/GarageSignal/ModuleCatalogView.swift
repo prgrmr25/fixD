@@ -234,6 +234,10 @@ private struct ModuleDetailsView: View {
                 moduleScan(probe)
             }
 
+            if module.probe == .shawd {
+                shawdKLineCheck
+            }
+
             if isEngine {
                 engineReadings
                 section("Cylinder misfire monitor") {
@@ -317,6 +321,54 @@ private struct ModuleDetailsView: View {
                     }
                     .buttonStyle(.bordered)
                     .accessibilityIdentifier("share-module-scan")
+                }
+            }
+        }
+    }
+
+    private var shawdKLineCheck: some View {
+        section("SH-AWD · pin 7 K-line") {
+            VStack(alignment: .leading, spacing: 12) {
+                Text("Tries one standard K-line session to check how FIXD and the vehicle respond.")
+                    .font(.subheadline)
+                    .foregroundStyle(GarageTheme.mutedText)
+                Text("The Honda DIAG-H wake sequence requires verified raw K-line hardware and vehicle communication.")
+                    .font(.caption)
+                    .foregroundStyle(GarageTheme.mutedText)
+                Text("Park the vehicle and turn the ignition on before the check.")
+                    .font(.caption)
+                    .foregroundStyle(GarageTheme.mutedText)
+
+                if vehicle.isAdapterConnected {
+                    Button("Check K-line compatibility", systemImage: "magnifyingglass") {
+                        bridge.scanSHAWDKLine()
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(!bridge.canStartModuleProbe)
+                    .accessibilityIdentifier("scan-shawd-kline")
+                } else {
+                    Button("Connect to FIXD", systemImage: "antenna.radiowaves.left.and.right", action: onOpenAdapter)
+                        .buttonStyle(.borderedProminent)
+                        .accessibilityIdentifier("connect-shawd-kline")
+                }
+
+                if let status = bridge.shawdKLineStatus {
+                    Text(status)
+                        .font(.subheadline.weight(.medium))
+                        .accessibilityIdentifier("shawd-kline-status")
+                }
+                if vehicle.isAdapterConnected && !bridge.canStartModuleProbe && vehicle.isMonitoring {
+                    Text("Stop live readings before starting the K-line check.")
+                        .font(.caption)
+                        .foregroundStyle(GarageTheme.mutedText)
+                }
+
+                if let report = bridge.shawdKLineReport {
+                    ShareLink(item: report, subject: Text("SH-AWD K-line compatibility report")) {
+                        Label("Share K-line Check", systemImage: "square.and.arrow.up")
+                    }
+                    .buttonStyle(.bordered)
+                    .accessibilityIdentifier("share-shawd-kline")
                 }
             }
         }
