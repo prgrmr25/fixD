@@ -76,6 +76,43 @@ final class GarageSignalUITests: XCTestCase {
     }
 
     @MainActor
+    func testSHAWDWakeCaptureFindsAnEchoWithoutAnAdapter() {
+        let app = XCUIApplication()
+        app.launch()
+        app.tabBars.buttons["Diagnostics"].tap()
+        app.buttons["2011 Acura MDX modules"].tap()
+        XCTAssertTrue(app.navigationBars["Vehicle modules"].waitForExistence(timeout: 5))
+        app.buttons["shawd"].tap()
+        XCTAssertTrue(app.navigationBars["SH-AWD"].waitForExistence(timeout: 5))
+
+        let disclosure = app.buttons["Validate Honda wake capture"]
+        for _ in 0..<4 where !disclosure.isHittable {
+            app.scrollViews.firstMatch.swipeUp()
+        }
+        XCTAssertTrue(disclosure.isHittable)
+        disclosure.tap()
+
+        let input = app.descendants(matching: .any).matching(identifier: "shawd-wake-capture-input").firstMatch
+        for _ in 0..<4 where !input.isHittable {
+            app.scrollViews.firstMatch.swipeUp()
+        }
+        XCTAssertTrue(input.isHittable)
+        input.tap()
+        input.typeText("FE 04 91 6D")
+
+        let validate = app.buttons["validate-shawd-wake-capture"]
+        for _ in 0..<4 where !validate.isHittable {
+            app.scrollViews.firstMatch.swipeUp()
+        }
+        XCTAssertTrue(validate.isHittable)
+        validate.tap()
+        let result = app.staticTexts["shawd-wake-capture-result"]
+        XCTAssertTrue(result.waitForExistence(timeout: 5))
+        XCTAssertEqual(result.label, "Wake echo only.")
+        XCTAssertFalse(app.buttons["scan-shawd-kline"].exists)
+    }
+
+    @MainActor
     func testTransmissionGaugesWaitForAScan() {
         let app = XCUIApplication()
         app.launch()

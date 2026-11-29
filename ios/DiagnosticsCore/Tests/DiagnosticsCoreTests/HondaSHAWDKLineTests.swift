@@ -10,6 +10,24 @@ final class HondaSHAWDKLineTests: XCTestCase {
         XCTAssertEqual(packet.dropLast().reduce(0, &+), 0x93)
     }
 
+    func testWakeCaptureValidatesSyntheticFrameWithOrWithoutEcho() {
+        // The second packet is synthetic. These assertions only check framing.
+        XCTAssertEqual(HondaSHAWDKLine.assessWakeCapture("02 04 80 7A"), .framedResponse)
+        XCTAssertEqual(HondaSHAWDKLine.assessWakeCapture("fe04916d\n0204807a"), .framedResponse)
+        XCTAssertEqual(HondaSHAWDKLine.assessWakeCapture("FE 04 91 6D"), .wakeEchoOnly)
+        XCTAssertEqual(HondaSHAWDKLine.assessWakeCapture("FE04916D FE04916D"), .wakeEchoOnly)
+    }
+
+    func testWakeCaptureRejectsMalformedIncompleteAndInvalidFrames() {
+        XCTAssertEqual(HondaSHAWDKLine.assessWakeCapture(" \r\n"), .noCapture)
+        XCTAssertEqual(HondaSHAWDKLine.assessWakeCapture("FE 04 91 G6"), .malformedHex)
+        XCTAssertEqual(HondaSHAWDKLine.assessWakeCapture("02 0 4 80 7A"), .malformedHex)
+        XCTAssertEqual(HondaSHAWDKLine.assessWakeCapture("FE 04 91 6D 02"), .incompleteFrame)
+        XCTAssertEqual(HondaSHAWDKLine.assessWakeCapture("02 04 80 7A 00"), .incompleteFrame)
+        XCTAssertEqual(HondaSHAWDKLine.assessWakeCapture("02 04 80 7B"), .invalidChecksum)
+        XCTAssertEqual(HondaSHAWDKLine.assessWakeCapture("86 F1 10 41 00 BE 1B 30 13 E4"), .incompleteFrame)
+    }
+
     func testRecognizesOnlyForcedFastInitInProtocolReply() {
         XCTAssertTrue(HondaSHAWDKLine.confirmsForcedFastInit(" AT DPN\r5\r>"))
         for reply in ["A5", "7", "OK", "?", "5\r7", "5>>"] {

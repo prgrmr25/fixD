@@ -13,6 +13,38 @@ public enum HondaSHAWDKLine {
         wakePacket.map { String(format: "%02X", Int($0)) }.joined(separator: " ")
     }
 
+    public enum WakeCapture: Equatable, Sendable {
+        case noCapture
+        case malformedHex
+        case wakeEchoOnly
+        case incompleteFrame
+        case invalidChecksum
+        case framedResponse
+    }
+
+    /// Validates one captured DIAG-H frame after removing an optional copy of the wake packet.
+    /// A well-formed frame alone does not identify its sender or establish a running session.
+    public static func assessWakeCapture(_ rawHex: String) -> WakeCapture {
+        // A DIAG-H frame can contain up to 255 bytes, plus four bytes of wake echo.
+        guard rawHex.utf8.count <= 4096 else { return .malformedHex }
+        let groups = rawHex.split(whereSeparator: \.isWhitespace)
+        guard !groups.isEmpty else { return .noCapture }
+        var captured: [UInt8] = []
+        for group in groups {
+            guard let bytes = decodeHexBytes(group) else { return .malformedHex }
+            captured.append(contentsOf: bytes)
+        }
+
+        let echoLength = captured.starts(with: wakePacket) ? wakePacket.count : 0
+        let frame = captured.dropFirst(echoLength)
+        if frame.isEmpty || frame.elementsEqual(wakePacket) { return .wakeEchoOnly }
+        guard frame.count >= 3, let length = frame.dropFirst().first, Int(length) == frame.count else {
+            return .incompleteFrame
+        }
+        guard frame.reduce(0, &+) == 0 else { return .invalidChecksum }
+        return .framedResponse
+    }
+
     public enum StandardReply: Equatable, Sendable {
         case validResponse
         case noData
@@ -66,16 +98,8 @@ public enum HondaSHAWDKLine {
 
     private static func isSupportedPIDResponse(_ row: String) -> Bool {
         // A six-byte payload, with either an inline length or a separate length byte.
-        guard row.count == 20 || row.count == 22 else { return false }
-        var bytes: [UInt8] = []
-        var remaining = row[...]
-        while !remaining.isEmpty {
-            let pair = remaining.prefix(2)
-            guard pair.utf8.allSatisfy({ (48...57).contains($0) || (65...70).contains($0) }),
-                  let byte = UInt8(pair, radix: 16) else { return false }
-            bytes.append(byte)
-            remaining = remaining.dropFirst(2)
-        }
+        guard row.count == 20 || row.count == 22,
+              let bytes = decodeHexBytes(row[...]) else { return false }
         let payloadStart = bytes.count - 7
         guard bytes[0] & 0xC0 == 0x80, bytes[1] == 0xF1,
               bytes[payloadStart] == 0x41, bytes[payloadStart + 1] == 0x00 else { return false }
@@ -86,5 +110,19 @@ public enum HondaSHAWDKLine {
             guard length == 0, bytes[3] == 6 else { return false }
         }
         return bytes.dropLast().reduce(0, &+) == bytes[bytes.count - 1]
+    }
+
+    private static func decodeHexBytes(_ hex: Substring) -> [UInt8]? {
+        var bytes: [UInt8] = []
+        var remaining = hex
+        while !remaining.isEmpty {
+            let pair = remaining.prefix(2)
+            guard pair.utf8.count == 2,
+                  pair.utf8.allSatisfy({ (48...57).contains($0) || (65...70).contains($0) || (97...102).contains($0) }),
+                  let byte = UInt8(pair, radix: 16) else { return nil }
+            bytes.append(byte)
+            remaining = remaining.dropFirst(2)
+        }
+        return bytes
     }
 }

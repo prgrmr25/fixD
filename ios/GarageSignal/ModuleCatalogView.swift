@@ -177,6 +177,69 @@ private struct VehicleLinkPanel: View {
     }
 }
 
+private struct SHAWDWakeCaptureValidator: View {
+    @State private var rawHex = ""
+    @State private var result: HondaSHAWDKLine.WakeCapture?
+    @FocusState private var inputFocused: Bool
+
+    var body: some View {
+        DisclosureGroup("Validate Honda wake capture") {
+            VStack(alignment: .leading, spacing: 10) {
+                Text("Paste captured hex bytes to check the frame length and checksum offline. ECU identity requires independent verification.")
+                    .font(.caption)
+                    .foregroundStyle(GarageTheme.mutedText)
+
+                Text("Wake candidate \(HondaSHAWDKLine.wakePacketHex)")
+                    .font(.caption.monospaced())
+                    .foregroundStyle(GarageTheme.mutedText)
+                    .textSelection(.enabled)
+
+                TextField("Wake capture hex", text: $rawHex, prompt: Text("Paste hex bytes"), axis: .vertical)
+                    .textFieldStyle(.roundedBorder)
+                    .font(.body.monospaced())
+                    .lineLimit(2...4)
+                    .keyboardType(.asciiCapable)
+                    .autocorrectionDisabled()
+                    .focused($inputFocused)
+                    .accessibilityIdentifier("shawd-wake-capture-input")
+                    .onChange(of: rawHex) { _, _ in result = nil }
+
+                Button("Validate capture", systemImage: "checkmark") {
+                    result = HondaSHAWDKLine.assessWakeCapture(rawHex)
+                    inputFocused = false
+                }
+                .buttonStyle(.bordered)
+                .disabled(rawHex.allSatisfy { $0.isWhitespace })
+                .accessibilityIdentifier("validate-shawd-wake-capture")
+
+                if let result {
+                    Text(resultMessage(result))
+                        .font(.subheadline.weight(.semibold))
+                        .accessibilityIdentifier("shawd-wake-capture-result")
+                }
+            }
+            .padding(.top, 8)
+        }
+    }
+
+    private func resultMessage(_ result: HondaSHAWDKLine.WakeCapture) -> String {
+        switch result {
+        case .noCapture:
+            return "Enter captured hex bytes."
+        case .malformedHex:
+            return "Use complete hex bytes with digits 0–9 and letters A–F."
+        case .wakeEchoOnly:
+            return "Wake echo only."
+        case .incompleteFrame:
+            return "The capture does not contain exactly one complete frame."
+        case .invalidChecksum:
+            return "The frame checksum is invalid."
+        case .framedResponse:
+            return "The frame length and checksum are valid."
+        }
+    }
+}
+
 private struct ModuleDetailsView: View {
     let module: VehicleModule
     @ObservedObject var vehicle: VehicleTelemetry
@@ -370,6 +433,9 @@ private struct ModuleDetailsView: View {
                     .buttonStyle(.bordered)
                     .accessibilityIdentifier("share-shawd-kline")
                 }
+
+                Divider()
+                SHAWDWakeCaptureValidator()
             }
         }
     }
