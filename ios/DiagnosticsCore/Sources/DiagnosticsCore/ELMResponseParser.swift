@@ -135,7 +135,7 @@ public struct HondaPCMKnockReadings: Equatable, Sendable {
 /// Parses one completed ELM-style reply from an ISO 15765-4 CAN session with
 /// headers and ISO-TP PCI bytes visible. Spaces and a final prompt are optional.
 public enum ELMResponseParser {
-    private static let hondaPCMPayloadLength = 57
+    private static let hondaResponseHeaderLength = 3
     private static let adapterStatuses: Set<String> = [
         "?", "OK", "STOPPED", "UNABLE TO CONNECT", "BUS BUSY", "BUS ERROR",
         "BUS INIT: ERROR", "CAN ERROR", "BUFFER FULL", "DATA ERROR", "<DATA ERROR",
@@ -163,39 +163,49 @@ public enum ELMResponseParser {
         return body.prefix(5).elementsEqual([0x40, 0x10, 0x20, 0x00, 0x01])
     }
 
+    /// Returns opaque body bytes from one matched Honda read, including a validated initial sequence.
+    /// For a complete diagnostic record, use the strict parser instead.
+    public static func hondaReadBodyPrefix(reply: String, for read: HondaModuleRead) -> [UInt8]? {
+        receivedHondaBodyPrefix(reply: reply, for: .hondaModuleRead(read), expectedBodyLength: read.expectedBodyLength)
+    }
+
     /// Reports raw bit evidence from a prompt-delimited PCM 2661 exchange, without decoding a switch state.
     /// A validated initial segment can provide the bit while the strict parser still rejects the incomplete record.
     public static func pcmOilPressureSwitchCandidateBit(reply: String) -> UInt8? {
-        let payloadOffset = 3 + 15
-        guard let payload = receivedPCMRecordPrefix(reply: reply, for: .hondaData(.powertrain)),
-              payload.indices.contains(payloadOffset) else { return nil }
-        return (payload[payloadOffset] & 0x10) >> 4
+        guard let body = receivedHondaBodyPrefix(reply: reply, for: .hondaData(.powertrain), expectedBodyLength: 54),
+              body.indices.contains(15) else { return nil }
+        return (body[15] & 0x10) >> 4
     }
 
     /// Applies Honda-family conversions to the validated PCM 2662 bytes inside one prompt-delimited reply.
     public static func pcmKnockReferenceReadings(reply: String) -> HondaPCMKnockReadings? {
-        let bodyStart = 3
-        guard let payload = receivedPCMRecordPrefix(reply: reply, for: .hondaModuleRead(.pcmKnock)),
-              payload.indices.contains(bodyStart + 10) else { return nil }
+        let read = HondaModuleRead.pcmKnock
+        guard let body = hondaReadBodyPrefix(reply: reply, for: read),
+              body.indices.contains(10) else { return nil }
         return HondaPCMKnockReadings(
-            advanceDegrees: Double(payload[bodyStart + 7]) * 0.234,
-            retardDegrees: Double(payload[bodyStart + 8]) * 0.5,
-            controlFactor: Double(payload[bodyStart + 10]) / 128,
-            receivedPayloadBytes: payload.count,
-            isPartial: payload.count < hondaPCMPayloadLength
+            advanceDegrees: Double(body[7]) * 0.234,
+            retardDegrees: Double(body[8]) * 0.5,
+            controlFactor: Double(body[10]) / 128,
+            receivedPayloadBytes: body.count + hondaResponseHeaderLength,
+            isPartial: body.count < read.expectedBodyLength
         )
     }
 
-    private static func receivedPCMRecordPrefix(reply: String, for request: DiagnosticRequest) -> [UInt8]? {
+    private static func receivedHondaBodyPrefix(
+        reply: String,
+        for request: DiagnosticRequest,
+        expectedBodyLength: Int
+    ) -> [UInt8]? {
+        let expectedPayloadLength = expectedBodyLength + hondaResponseHeaderLength
         var payload: [UInt8]?
         do {
             let responses = try parseReply(reply, for: request, limitingToResponder: nil) {
                 _, transfer, precedingResponse in
-                guard precedingResponse == nil, transfer.length == hondaPCMPayloadLength else { return }
+                guard precedingResponse == nil, transfer.length == expectedPayloadLength else { return }
                 payload = transfer.payload
             }
             guard responses.count == 1, let response = responses.first,
-                  response.payload.count == hondaPCMPayloadLength else { return nil }
+                  response.payload.count == expectedPayloadLength else { return nil }
             payload = response.payload
         } catch ELMResponseError.incompleteTransport {
             // Only the parser's validated initial transfer can supply this prefix.
@@ -205,7 +215,7 @@ public enum ELMResponseParser {
 
         let expectedHeader: [UInt8] = [0x62] + request.requestPayload.dropFirst()
         guard let payload, payload.starts(with: expectedHeader) else { return nil }
-        return payload
+        return Array(payload.dropFirst(hondaResponseHeaderLength))
     }
 
     private static func parseReply(

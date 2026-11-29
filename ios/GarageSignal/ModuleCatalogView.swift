@@ -35,7 +35,7 @@ private struct VehicleModule: Identifiable {
         ),
         .init(
             id: "shawd", name: "SH-AWD", icon: "car.side",
-            detail: "Super Handling All-Wheel Drive · rear torque distribution",
+            detail: "Super Handling All-Wheel Drive · rear differential and torque distribution",
             readings: [
                 "SH-AWD DTCs", "Rear differential temperature, if exposed",
                 "Left and right rear clutch command or current, if exposed",
@@ -355,7 +355,7 @@ private struct ModuleDetailsView: View {
                     if hasTestReads {
                         let details = isPCM
                             ? "Reads PCM data lists 2600, 2660, and 2661."
-                            : "Checks candidate transmission solenoid and switch data."
+                            : "Requests raw reference data for solenoids, selector position, pressure switches, and lockup current."
                         VStack(alignment: .leading, spacing: 6) {
                             Button(
                                 isPCM ? "Run PCM comparison reads" : "Run transmission data tests",
@@ -374,6 +374,19 @@ private struct ModuleDetailsView: View {
                     }
 
                     if isPCM {
+                        VStack(alignment: .leading, spacing: 6) {
+                            Button("Collect extended knock data", systemImage: "waveform.path") {
+                                bridge.captureExtendedPCMData()
+                            }
+                            .buttonStyle(.bordered)
+                            .disabled(!bridge.canStartModuleProbe || vehicle.isMonitoring)
+                            .accessibilityIdentifier("capture-extended-pcm-data")
+
+                            Text("Requests raw PCM data lists 2662, 2665, and 2694 using read-only CAN commands. If FIXD accepts the exact PCM receive filter, the scan may compare reply formatting once. Share Module Scan includes any raw replies.")
+                                .font(.caption)
+                                .foregroundStyle(GarageTheme.mutedText)
+                        }
+
                         VStack(alignment: .leading, spacing: 6) {
                             Button("Compare PCM reply formatting", systemImage: "text.alignleft") {
                                 bridge.scanModule(.powertrain, comparePCMOutput: true)
@@ -534,7 +547,7 @@ private struct ModuleDetailsView: View {
     private var shawdKLineCheck: some View {
         section("SH-AWD · pin 7 K-line") {
             VStack(alignment: .leading, spacing: 12) {
-                Text("Tries one standard K-line session to check how FIXD and the vehicle respond.")
+                Text("The direct CAN and standard K-line checks have yet to return verified SH-AWD data from this MDX.")
                     .font(.subheadline)
                     .foregroundStyle(GarageTheme.mutedText)
                 Text("The Honda DIAG-H wake sequence requires verified raw K-line hardware and vehicle communication.")

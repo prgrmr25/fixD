@@ -381,6 +381,11 @@ final class BluetoothBridge: NSObject, ObservableObject {
         startScan(mode: .module(probe, check: .additionalReads))
     }
 
+    func captureExtendedPCMData() {
+        guard canStartModuleProbe else { return }
+        startScan(mode: .module(.powertrain, check: .knockEvidence))
+    }
+
     func capturePCMData(
         condition: FIXDLiveSession.PCMCaptureCondition,
         oilWarningLamp: FIXDLiveSession.OilWarningLamp
@@ -544,6 +549,7 @@ final class BluetoothBridge: NSObject, ObservableObject {
                     }
                 case .comparePCMOutput: scanTrace.append("Scan: PCM output comparison")
                 case .additionalReads: scanTrace.append("Scan: Additional directed read tests")
+                case .knockEvidence: scanTrace.append("Scan: Extended PCM knock data")
                 case .pcmCapture(let condition, let oilWarningLamp):
                     scanTrace.append("Scan: Oil switch, VTEC and knock capture")
                     scanTrace.append("Operating condition (reported): " + condition.rawValue)
@@ -574,9 +580,9 @@ final class BluetoothBridge: NSObject, ObservableObject {
                     message = snapshot == nil
                         ? "No oil warning or knock values could be decoded. Share Module Scan has the details."
                         : "PCM readings captured. Share Module Scan has the underlying replies."
-                case .additionalReads(let confirmed, let transmissionResult):
+                case .additionalReads(let tally, let transmissionResult):
                     moduleProbeResult[probe] = transmissionResult
-                    message = "\(confirmed) of 2 test reads returned complete records. Share Module Scan has the details."
+                    message = "\(tally.confirmed) of \(tally.attempted) additional reads returned complete records. Share Module Scan has the details."
                 case .response(let result):
                     moduleProbeResult[probe] = result
                     if result.transmission != nil {

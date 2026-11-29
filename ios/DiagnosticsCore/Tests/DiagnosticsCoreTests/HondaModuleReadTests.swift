@@ -9,8 +9,11 @@ final class HondaModuleReadTests: XCTestCase {
             (.pcmRockerArmSwitches, .powertrain, "222612", "18DAF111", 54),
             (.pcmSameLengthControl, .powertrain, "222660", "18DAF111", 54),
             (.pcmKnock, .powertrain, "222662", "18DAF111", 54),
+            (.pcmKnockCircuit, .powertrain, "222665", "18DAF111", 54),
+            (.pcmCylinderKnockRetard, .powertrain, "222694", "18DAF111", 54),
             (.transmissionSolenoids, .transmission, "222220", "18DAF11D", 36),
-            (.transmissionSwitches, .transmission, "222221", "18DAF11D", 36)
+            (.transmissionSwitches, .transmission, "222221", "18DAF11D", 36),
+            (.transmissionLockupData, .transmission, "222240", "18DAF11D", 36)
         ]
 
         XCTAssertEqual(HondaModuleRead.allCases, cases.map { $0.0 })
@@ -29,6 +32,44 @@ final class HondaModuleReadTests: XCTestCase {
             XCTAssertEqual(responses.map(\.responder.hexIdentifier), [responder])
             XCTAssertEqual(responses.first?.payload, payload)
             XCTAssertEqual(responses.first?.outcome, .manufacturerData(body))
+            XCTAssertEqual(ELMResponseParser.hondaReadBodyPrefix(reply: reply, for: read), body)
+        }
+    }
+
+    func testAdditionalReadsReturnOnlyTheContiguousBodyPrefix() {
+        let cases: [(HondaModuleRead, CANResponder, Int)] = [
+            (.pcmKnockCircuit, .init(identifier: 0x18DAF111, width: .extended29Bit), 52),
+            (.pcmCylinderKnockRetard, .init(identifier: 0x18DAF111, width: .extended29Bit), 52),
+            (.transmissionLockupData, .init(identifier: 0x18DAF11D, width: .extended29Bit), 31)
+        ]
+        for (read, responder, receivedLength) in cases {
+            let request = DiagnosticRequest.hondaModuleRead(read)
+            let body = (0..<read.expectedBodyLength).map { UInt8($0 + 0x80) }
+            let payload: [UInt8] = [0x62] + request.requestPayload.dropFirst() + body
+            let rows = frames(for: payload, responder: responder.hexIdentifier)
+            let incomplete = rows.dropLast().joined(separator: "\r") + "\r>"
+            XCTAssertEqual(ELMResponseParser.hondaReadBodyPrefix(reply: incomplete, for: read),
+                           Array(body.prefix(receivedLength)))
+            XCTAssertThrowsError(try ELMResponseParser.parse(incomplete, for: request)) {
+                XCTAssertEqual($0 as? ELMResponseError, .incompleteTransport(responder: responder))
+            }
+        }
+    }
+
+    func testBodyPrefixRejectsMismatchedOrBrokenTransfers() {
+        let payload: [UInt8] = [0x62, 0x22, 0x40] + Array(repeating: 0xA5, count: 36)
+        let rows = frames(for: payload, responder: "18DAF11D")
+        let prefix = rows.prefix(3).joined(separator: "\r")
+        let invalid = [
+            prefix.replacingOccurrences(of: "18DAF11D", with: "18DAF111"),
+            prefix.replacingOccurrences(of: "62 22 40", with: "62 22 20"),
+            prefix.replacingOccurrences(of: "10 27", with: "10 28"),
+            [rows[0], rows[2], rows[1]].joined(separator: "\r"),
+            prefix + "\rNO DATA",
+            "18DAF11D 03 7F 22 78\r" + prefix
+        ]
+        for reply in invalid {
+            XCTAssertNil(ELMResponseParser.hondaReadBodyPrefix(reply: reply + "\r>", for: .transmissionLockupData), reply)
         }
     }
 

@@ -193,21 +193,27 @@ final class FIXDLiveSession {
         case standard
         case comparePCMOutput
         case additionalReads
+        case knockEvidence
         case pcmCapture(condition: PCMCaptureCondition, oilWarningLamp: OilWarningLamp)
 
         func capturesPCMReadings(for probe: HondaModuleProbe) -> Bool {
             switch self {
             case .standard, .pcmCapture: return probe == .powertrain
-            case .comparePCMOutput, .additionalReads: return false
+            case .comparePCMOutput, .additionalReads, .knockEvidence: return false
             }
         }
+    }
+
+    struct ModuleReadTally {
+        let confirmed: Int
+        let attempted: Int
     }
 
     struct ModuleExchange {
         let directedControl: String?
         let hondaReply: String
         let transmissionDataReply: String?
-        let additionalReadsConfirmed: Int?
+        let additionalReads: ModuleReadTally?
         let pcmReadings: HondaPCMReadingsSnapshot?
     }
 
@@ -298,13 +304,14 @@ final class FIXDLiveSession {
             }
 
             // Observe the standard control before narrowing the receive filter.
-            try await selectModuleSetting("ATCRA" + probe.responseCANID, optional: true, trace: trace)
+            let filterAccepted = try await selectModuleSetting("ATCRA" + probe.responseCANID, optional: true, trace: trace)
             try await configureModuleReceiveWindow(trace: trace)
 
-            var additionalReadsConfirmed: Int?
+            let collectsKnockEvidence = check == .knockEvidence && probe == .powertrain
+            var additionalReads: ModuleReadTally?
             if check == .additionalReads, probe == .powertrain {
                 trace("Comparing a short PCM record with a same-length control and the original data list.")
-                additionalReadsConfirmed = try await testAdditionalReads(
+                additionalReads = try await testAdditionalReads(
                     [.pcmIdentification, .pcmSameLengthControl],
                     trace: trace
                 )
@@ -312,18 +319,33 @@ final class FIXDLiveSession {
 
             let capturesPCMReadings = check.capturesPCMReadings(for: probe)
             var matchesOilWarningPCM = false
-            if capturesPCMReadings {
+            if capturesPCMReadings || collectsKnockEvidence {
                 let identification = try await readModuleRecord(
                     .hondaModuleRead(.pcmIdentification), label: "PCM identification", trace: trace
                 )
                 matchesOilWarningPCM = ELMResponseParser.matchesMDXOilWarningPCM(identificationReply: identification)
                 trace(matchesOilWarningPCM
-                      ? "The PCM identification matches the tested MDX oil warning profile."
-                      : "The PCM identification did not confirm the MDX oil warning profile.")
+                      ? "The PCM identification matches the tested MDX profile."
+                      : "The PCM identification did not confirm the tested MDX profile.")
             }
 
-            let request = DiagnosticRequest.hondaData(probe)
+            let request: DiagnosticRequest = collectsKnockEvidence ? .hondaModuleRead(.pcmKnock) : .hondaData(probe)
             var reply = try await readModuleRecord(request, label: "Honda read", trace: trace)
+            if collectsKnockEvidence {
+                if let note = HondaModuleDataReport.note(for: .pcmKnock, reply: reply) { trace(note) }
+                additionalReads = try await testAdditionalReads(
+                    [.pcmKnockCircuit, .pcmCylinderKnockRetard],
+                    trace: trace,
+                    includeFieldNotes: true
+                )
+                if Self.endedEarly(reply, for: request) {
+                    if matchesOilWarningPCM, filterAccepted {
+                        try await compareFormattedKnock(trace: trace)
+                    } else {
+                        trace("The header-off comparison requires the tested PCM identity and an acknowledged exact receive filter.")
+                    }
+                }
+            }
             var pcmReadings: HondaPCMReadingsSnapshot?
             if capturesPCMReadings {
                 let observedLamp: OilWarningLamp?
@@ -363,9 +385,13 @@ final class FIXDLiveSession {
                         trace: trace
                     )
                     if check == .additionalReads {
-                        additionalReadsConfirmed = try await testAdditionalReads(
-                            [.transmissionSolenoids, .transmissionSwitches],
-                            trace: trace
+                        if let transmissionDataReply, let note = HondaModuleDataReport.transmissionDataNote(reply: transmissionDataReply) {
+                            trace(note)
+                        }
+                        additionalReads = try await testAdditionalReads(
+                            [.transmissionSolenoids, .transmissionSwitches, .transmissionLockupData],
+                            trace: trace,
+                            includeFieldNotes: true
                         )
                     }
                 } else if check == .additionalReads {
@@ -374,7 +400,7 @@ final class FIXDLiveSession {
             }
 
             let responders = try await restoreStandardConnection(trace: trace)
-            if responders.isEmpty, capturesPCMReadings || check == .additionalReads {
+            if responders.isEmpty, capturesPCMReadings || check == .additionalReads || collectsKnockEvidence {
                 throw Failure.standardCANRestoreUnverified
             }
 
@@ -385,7 +411,7 @@ final class FIXDLiveSession {
                 directedControl: directedControl,
                 hondaReply: reply,
                 transmissionDataReply: transmissionDataReply,
-                additionalReadsConfirmed: additionalReadsConfirmed,
+                additionalReads: additionalReads,
                 pcmReadings: pcmReadings
             )
         } catch {
@@ -449,7 +475,7 @@ final class FIXDLiveSession {
             trace("The 2662 reply did not provide usable knock reference fields.")
         }
 
-        trace("\(confirmed) of \(reads.count) additional PCM reads returned complete records.")
+        trace("\(confirmed.confirmed) of \(confirmed.attempted) additional PCM reads returned complete records.")
         guard oilWarningActive != nil || knock != nil else { return nil }
         return HondaPCMReadingsSnapshot(
             capturedAt: .now,
@@ -462,27 +488,52 @@ final class FIXDLiveSession {
     private func testAdditionalReads(
         _ reads: [HondaModuleRead],
         trace: (String) -> Void,
+        includeFieldNotes: Bool = false,
         onReply: (HondaModuleRead, String) -> Void = { _, _ in }
-    ) async throws -> Int {
+    ) async throws -> ModuleReadTally {
         var confirmed = 0
         for read in reads {
             let request = DiagnosticRequest.hondaModuleRead(read)
             let reply = try await readModuleRecord(request, label: "Honda read test", trace: trace)
             onReply(read, reply)
+            if includeFieldNotes, let note = HondaModuleDataReport.note(for: read, reply: reply) {
+                trace(note)
+            }
             if let response = try? ELMResponseParser.parse(reply, for: request).first,
                case .manufacturerData = response.outcome {
                 confirmed += 1
             }
         }
-        return confirmed
+        return ModuleReadTally(confirmed: confirmed, attempted: reads.count)
     }
 
-    private func readModuleRecord(_ request: DiagnosticRequest, label: String, trace: (String) -> Void) async throws -> String {
+    private func compareFormattedKnock(trace: (String) -> Void) async throws {
+        guard try await selectModuleSetting("ATCAF1", optional: true, trace: trace),
+              try await selectModuleSetting("ATH0", optional: true, trace: trace) else {
+            trace("The adapter did not accept the header-off comparison settings.")
+            return
+        }
+        trace("Repeating 2662 with adapter-formatted CAN output and the same directed address, filter, and receive timing.")
+        let reply = try await readModuleRecord(
+            .hondaModuleRead(.pcmKnock), label: "Header-off comparison", trace: trace, headersVisible: false
+        )
+        if let body = ELMFormattedCANReply.hondaKnockBody(reply: reply) {
+            trace("The adapter printed all 57 payload bytes and acknowledged the exact receive filter. This format hides the responder headers.")
+            trace(HondaModuleDataReport.formattedKnockNote(body: body))
+        } else {
+            trace("No complete numbered 2662 reply was recognized in the header-off output.")
+        }
+    }
+
+    private func readModuleRecord(
+        _ request: DiagnosticRequest, label: String, trace: (String) -> Void, headersVisible: Bool = true
+    ) async throws -> String {
         let bytes = ASCIIPromptFramer.encode(request)
         let command = String(decoding: bytes.dropLast(), as: UTF8.self)
         switch request {
-        case .hondaData(.powertrain), .hondaModuleRead(.pcmIdentification), .hondaModuleRead(.pcmSameLengthControl),
-             .hondaModuleRead(.pcmRockerArmSwitches), .hondaModuleRead(.pcmKnock):
+        case .hondaData(.powertrain):
+            pcmReplyCapture = AdapterReplyCapture()
+        case .hondaModuleRead(let read) where read.probe == .powertrain:
             pcmReplyCapture = AdapterReplyCapture()
         default:
             break
@@ -498,6 +549,7 @@ final class FIXDLiveSession {
         let milliseconds = (DispatchTime.now().uptimeNanoseconds - started) / 1_000_000
         trace(Self.traceLine(label + " " + command, reply: reply))
         trace("\(label) \(command) completed in \(milliseconds) ms through the adapter prompt.")
+        guard headersVisible else { return reply }
         do {
             let responses = try ELMResponseParser.parse(reply, for: request) { responder, received, declared in
                 trace("ECU \(responder.hexIdentifier) delivered \(received) of \(declared) announced ISO-TP payload bytes.")

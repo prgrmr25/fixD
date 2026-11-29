@@ -96,7 +96,7 @@ enum FIXDReadScan {
 
     enum ModuleOutcome {
         case pcmCapture(HondaPCMReadingsSnapshot?)
-        case additionalReads(confirmed: Int, transmissionResult: HondaModuleProbeResult?)
+        case additionalReads(FIXDLiveSession.ModuleReadTally, transmissionResult: HondaModuleProbeResult?)
         case response(HondaModuleProbeResult)
         case noResponse(HondaStandardControlStatus?)
         case rejected(UInt8)
@@ -366,8 +366,8 @@ enum FIXDReadScan {
         if check.capturesPCMReadings(for: probe) {
             return .pcmCapture(reply.pcmReadings)
         }
-        if probe == .powertrain, let confirmed = reply.additionalReadsConfirmed {
-            return .additionalReads(confirmed: confirmed, transmissionResult: nil)
+        if probe == .powertrain, let additionalReads = reply.additionalReads {
+            return .additionalReads(additionalReads, transmissionResult: nil)
         }
         let capturedAt = Date.now
         let control = reply.directedControl.map { probe.standardControlStatus(reply: $0) }
@@ -383,8 +383,8 @@ enum FIXDReadScan {
                 : nil
             let result = HondaModuleProbeResult(probe: probe, responder: answer.responder.hexIdentifier,
                                                 payload: payload, transmission: transmission)
-            if let confirmed = reply.additionalReadsConfirmed {
-                return .additionalReads(confirmed: confirmed, transmissionResult: result)
+            if let additionalReads = reply.additionalReads {
+                return .additionalReads(additionalReads, transmissionResult: result)
             }
             return .response(result)
         }

@@ -93,21 +93,30 @@ public enum HondaModuleRead: UInt16, CaseIterable, Sendable {
     case pcmRockerArmSwitches = 0x2612
     case pcmSameLengthControl = 0x2660
     case pcmKnock = 0x2662
+    case pcmKnockCircuit = 0x2665
+    case pcmCylinderKnockRetard = 0x2694
     case transmissionSolenoids = 0x2220
     case transmissionSwitches = 0x2221
+    case transmissionLockupData = 0x2240
 
     public var probe: HondaModuleProbe {
         switch self {
-        case .pcmIdentification, .pcmRockerArmSwitches, .pcmSameLengthControl, .pcmKnock: return .powertrain
-        case .transmissionSolenoids, .transmissionSwitches: return .transmission
+        case .pcmIdentification, .pcmRockerArmSwitches, .pcmSameLengthControl, .pcmKnock,
+             .pcmKnockCircuit, .pcmCylinderKnockRetard:
+            return .powertrain
+        case .transmissionSolenoids, .transmissionSwitches, .transmissionLockupData:
+            return .transmission
         }
     }
 
     public var expectedBodyLength: Int {
         switch self {
         case .pcmIdentification: return 10
-        case .pcmRockerArmSwitches, .pcmSameLengthControl, .pcmKnock: return 54
-        case .transmissionSolenoids, .transmissionSwitches: return 36
+        case .pcmRockerArmSwitches, .pcmSameLengthControl, .pcmKnock,
+             .pcmKnockCircuit, .pcmCylinderKnockRetard:
+            return 54
+        case .transmissionSolenoids, .transmissionSwitches, .transmissionLockupData:
+            return 36
         }
     }
 }
