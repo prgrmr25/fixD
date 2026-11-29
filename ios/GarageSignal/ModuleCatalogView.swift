@@ -382,7 +382,7 @@ private struct ModuleDetailsView: View {
                             .disabled(!bridge.canStartModuleProbe || vehicle.isMonitoring)
                             .accessibilityIdentifier("capture-extended-pcm-data")
 
-                            Text("Requests raw PCM data lists 2662, 2665, and 2694 using read-only CAN commands. If FIXD accepts the exact PCM receive filter, the scan may compare reply formatting once. Share Module Scan includes any raw replies.")
+                            Text("Requests raw PCM data lists 2662, 2665, and 2694 using read-only CAN commands. If the 2662 reply ends early, the app tries a nine-frame read and may compare raw CAN output when the PCM profile and receive filter match. Share Module Scan includes any raw replies.")
                                 .font(.caption)
                                 .foregroundStyle(GarageTheme.mutedText)
                         }

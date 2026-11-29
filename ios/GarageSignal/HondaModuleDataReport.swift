@@ -78,10 +78,6 @@ enum HondaModuleDataReport {
         return describe("2201", body: body, expected: 36, fields: fields)
     }
 
-    static func formattedKnockNote(body: [UInt8]) -> String {
-        describe("2662 header-off comparison", body: body, expected: 54, fields: knockFields)
-    }
-
     private static let knockFields: [Field] = [
         .init("Knock advance", 7), .init("Knock retard", 8),
         .init("Knock sensor input voltage", 9), .init("Knock control factor", 10),

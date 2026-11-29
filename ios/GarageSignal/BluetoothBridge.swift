@@ -580,6 +580,9 @@ final class BluetoothBridge: NSObject, ObservableObject {
                     message = snapshot == nil
                         ? "No oil warning or knock values could be decoded. Share Module Scan has the details."
                         : "PCM readings captured. Share Module Scan has the underlying replies."
+                case .pcmKnockEvidence(let complete, let tally):
+                    let status = complete ? "Complete PCM knock reply captured." : "No complete PCM knock reply."
+                    message = status + " \(tally.confirmed) of \(tally.attempted) additional reads completed. See Share Module Scan."
                 case .additionalReads(let tally, let transmissionResult):
                     moduleProbeResult[probe] = transmissionResult
                     message = "\(tally.confirmed) of \(tally.attempted) additional reads returned complete records. Share Module Scan has the details."

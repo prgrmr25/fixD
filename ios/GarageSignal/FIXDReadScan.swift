@@ -95,6 +95,7 @@ enum FIXDReadScan {
     }
 
     enum ModuleOutcome {
+        case pcmKnockEvidence(complete: Bool, additionalReads: FIXDLiveSession.ModuleReadTally)
         case pcmCapture(HondaPCMReadingsSnapshot?)
         case additionalReads(FIXDLiveSession.ModuleReadTally, transmissionResult: HondaModuleProbeResult?)
         case response(HondaModuleProbeResult)
@@ -367,6 +368,16 @@ enum FIXDReadScan {
             return .pcmCapture(reply.pcmReadings)
         }
         if probe == .powertrain, let additionalReads = reply.additionalReads {
+            if check == .knockEvidence {
+                let answer = try? ELMResponseParser.parse(reply.hondaReply, for: .hondaModuleRead(.pcmKnock)).first
+                let complete: Bool
+                if let answer, case .manufacturerData = answer.outcome {
+                    complete = true
+                } else {
+                    complete = false
+                }
+                return .pcmKnockEvidence(complete: complete, additionalReads: additionalReads)
+            }
             return .additionalReads(additionalReads, transmissionResult: nil)
         }
         let capturedAt = Date.now
