@@ -18,13 +18,22 @@ public enum HondaSHAWDKLine {
         case noData
         case initializationFailed
         case unrecognized
+        case canResponse(responders: [String])
+        case protocolUnconfirmed
     }
 
-    /// A forced fast-init protocol must be selected before a standard pin-7 read.
-    /// An automatic selection can fall back to CAN and is not evidence of a K-line check.
+    /// Interpret the protocol reported after the standard vehicle read.
     public static func confirmsForcedFastInit(_ reply: String) -> Bool {
         let rows = compactRows(reply).filter { $0 != "ATDPN" }
         return rows == ["5"]
+    }
+
+    /// CAN responses and contradictory protocol reports are kept distinct from K-line evidence.
+    public static func assessStandardProbe(reply: String, protocolAfterRead: String) -> StandardReply {
+        let canResponders = HondaModuleProbe.functionalControlResponders(reply: reply)
+        if !canResponders.isEmpty { return .canResponse(responders: canResponders) }
+        guard confirmsForcedFastInit(protocolAfterRead) else { return .protocolUnconfirmed }
+        return classifyStandardReply(reply)
     }
 
     /// Checks a header-on ISO 14230-4 reply to SAE mode 01 PID 00.

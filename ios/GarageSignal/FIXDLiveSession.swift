@@ -18,6 +18,7 @@ final class FIXDLiveSession {
         case invalidResponse(String)
         case rejectedSetup(String)
         case moduleAddressRequired
+        case standardCANRestoreUnverified
         case cancelled
 
         var errorDescription: String? {
@@ -34,6 +35,7 @@ final class FIXDLiveSession {
             case .invalidResponse(let reason): "Invalid adapter reply. \(reason)"
             case .rejectedSetup(let command): "The adapter did not accept \(command)."
             case .moduleAddressRequired: "The Honda read needs a specific module address."
+            case .standardCANRestoreUnverified: "Standard CAN did not respond after restoring the adapter settings. Reconnect to check again."
             case .cancelled: "The adapter session was cancelled."
             }
         }
@@ -100,6 +102,7 @@ final class FIXDLiveSession {
     private var active: Exchange?
     private var deadline: Task<Void, Never>?
     private var framer = ASCIIPromptFramer()
+    private var pcmReplyCapture: AdapterReplyCapture?
 
     private var terminalFailure: Failure? {
         if case .invalidated(let failure) = phase {
@@ -183,38 +186,10 @@ final class FIXDLiveSession {
         guard case .ready = phase else { throw terminalFailure ?? Failure.notReady }
         phase = .configuring
         do {
-            let identity = try await exchange(Array("ATI\r".utf8), timeout: .seconds(5))
-            trace(Self.traceLine("Adapter identity (ATI)", reply: identity))
-
-            let message: String
-            if try await selectModuleSetting("ATSP5", optional: true, trace: trace) {
-                let protocolReply = try await exchange(AdapterCommand.protocolNumber.bytes, timeout: .seconds(5))
-                trace(Self.traceLine("Forced protocol check (ATDPN)", reply: protocolReply))
-                if HondaSHAWDKLine.confirmsForcedFastInit(protocolReply) {
-                    let request = DiagnosticRequest.currentData(.supported01Through20)
-                    let started = DispatchTime.now().uptimeNanoseconds
-                    let reply = try await exchange(ASCIIPromptFramer.encode(request), timeout: .seconds(10))
-                    let milliseconds = (DispatchTime.now().uptimeNanoseconds - started) / 1_000_000
-                    trace(Self.traceLine("Standard K-line read 0100", reply: reply))
-                    trace("K-line exchange completed in \(milliseconds) ms through the adapter prompt.")
-                    switch HondaSHAWDKLine.classifyStandardReply(reply) {
-                    case .validResponse:
-                        message = "A standard K-line ECU replied. SH-AWD communication remains unverified."
-                    case .noData:
-                        message = "The standard K-line request returned no data. SH-AWD communication remains unverified."
-                    case .initializationFailed:
-                        message = "FIXD could not initialize the standard K-line session."
-                    case .unrecognized:
-                        message = "The adapter reply could not be verified as a standard K-line response."
-                    }
-                } else {
-                    message = "FIXD did not confirm forced K-line mode. The vehicle request was skipped."
-                }
-            } else {
-                message = "FIXD did not accept standard K-line protocol selection."
-            }
-
-            try await restoreStandardConnection(trace: trace)
+            let message = try await tryStandardKLineRead(trace: trace)
+            trace("Standard K-line probe result: " + message)
+            let restoredResponders = try await restoreStandardConnection(trace: trace)
+            guard !restoredResponders.isEmpty else { throw Failure.standardCANRestoreUnverified }
             try Task.checkCancellation()
             guard case .configuring = phase else { throw terminalFailure ?? Failure.notReady }
             phase = .ready
@@ -222,6 +197,46 @@ final class FIXDLiveSession {
         } catch {
             invalidate(because: error as? Failure ?? .cancelled)
             throw error
+        }
+    }
+
+    private func tryStandardKLineRead(trace: (String) -> Void) async throws -> String {
+        let identity = try await exchange(Array("ATI\r".utf8), timeout: .seconds(5))
+        trace(Self.traceLine("Adapter identity (ATI)", reply: identity))
+        let closed = try await selectModuleSetting("ATPC", optional: true, trace: trace)
+        if !closed {
+            trace("FIXD declined the protocol close command. Resetting its local settings before K-line selection.")
+            try await configureAdapter([.reset] + AdapterCommand.standardConfiguration)
+        }
+        guard try await selectModuleSetting("ATSP5", optional: true, trace: trace) else {
+            return "FIXD did not accept standard K-line protocol selection."
+        }
+
+        let protocolBeforeRead = try await exchange(AdapterCommand.protocolNumber.bytes, timeout: .seconds(5))
+        trace(Self.traceLine("Protocol before standard read (ATDPN)", reply: protocolBeforeRead))
+        let request = DiagnosticRequest.currentData(.supported01Through20)
+        let started = DispatchTime.now().uptimeNanoseconds
+        let reply = try await exchange(ASCIIPromptFramer.encode(request), timeout: .seconds(10))
+        let milliseconds = (DispatchTime.now().uptimeNanoseconds - started) / 1_000_000
+        trace(Self.traceLine("Standard read 0100 after selecting K-line", reply: reply))
+        trace("Standard read completed in \(milliseconds) ms through the adapter prompt.")
+        let protocolAfterRead = try await exchange(AdapterCommand.protocolNumber.bytes, timeout: .seconds(5))
+        trace(Self.traceLine("Protocol after standard read (ATDPN)", reply: protocolAfterRead))
+
+        switch HondaSHAWDKLine.assessStandardProbe(reply: reply, protocolAfterRead: protocolAfterRead) {
+        case .validResponse:
+            return "A standard K-line ECU replied. SH-AWD communication remains unverified."
+        case .noData:
+            return "The standard K-line request returned no data. SH-AWD communication remains unverified."
+        case .initializationFailed:
+            return "FIXD could not initialize the standard K-line session."
+        case .unrecognized:
+            return "The adapter reply could not be verified as a standard K-line response."
+        case .canResponse(let responders):
+            trace("CAN responders during the standard probe: " + responders.joined(separator: ", "))
+            return "The standard request returned CAN frames. The pin-7 result is inconclusive."
+        case .protocolUnconfirmed:
+            return "FIXD did not confirm forced K-line mode after the standard read."
         }
     }
 
@@ -296,7 +311,8 @@ final class FIXDLiveSession {
         }
     }
 
-    private func restoreStandardConnection(trace: (String) -> Void) async throws {
+    @discardableResult
+    private func restoreStandardConnection(trace: (String) -> Void) async throws -> [String] {
         try await configureAdapter(AdapterCommand.standardConfiguration)
         trace("Adapter acknowledged standard configuration restore, including default receive timing.")
 
@@ -309,11 +325,19 @@ final class FIXDLiveSession {
         } else {
             trace("Standard responders after restore: " + responders.joined(separator: ", "))
         }
+        return responders
     }
 
     private func readModuleRecord(_ request: DiagnosticRequest, label: String, trace: (String) -> Void) async throws -> String {
         let bytes = ASCIIPromptFramer.encode(request)
         let command = String(decoding: bytes.dropLast(), as: UTF8.self)
+        if request == .hondaData(.powertrain) { pcmReplyCapture = AdapterReplyCapture() }
+        defer {
+            if let capture = pcmReplyCapture {
+                pcmReplyCapture = nil
+                trace(Self.describePCMCapture(capture, label: label))
+            }
+        }
         let started = DispatchTime.now().uptimeNanoseconds
         let reply = try await exchange(bytes, timeout: .seconds(10))
         let milliseconds = (DispatchTime.now().uptimeNanoseconds - started) / 1_000_000
@@ -328,12 +352,31 @@ final class FIXDLiveSession {
             }
         } catch ELMResponseError.noData {
             trace("No module response frames were returned.")
+        } catch ELMResponseError.incompleteTransport(let responder) {
+            let error = ELMResponseError.incompleteTransport(responder: responder)
+            trace(error.localizedDescription)
+            if pcmReplyCapture != nil {
+                // Leave the exchange closed and observe late notifications without merging them into the reply.
+                try await Task.sleep(for: .milliseconds(200))
+            }
         } catch let error as ELMResponseError {
             trace(error.localizedDescription)
         } catch {
             trace("The module response could not be decoded.")
         }
         return reply
+    }
+
+    private static func describePCMCapture(_ capture: AdapterReplyCapture, label: String) -> String {
+        let sizes = capture.notificationSizes.map(String.init).joined(separator: ", ")
+        let prompt = capture.promptOffset.map { "prompt at byte offset \($0)" } ?? "no prompt observed"
+        var report = "\(label) Bluetooth trace: \(capture.totalBytes) bytes in \(capture.notificationCount) notifications"
+        report += " (first sizes: [\(sizes)]), \(prompt), \(capture.trailingByteCount) bytes after prompt."
+        if !capture.trailingBytes.isEmpty {
+            let preview = capture.trailingBytes.map { String(format: "%02X", Int($0)) }.joined(separator: " ")
+            report += "\nTrailing bytes (up to 96): \(preview)"
+        }
+        return report
     }
 
     private static func endedEarly(_ reply: String, for request: DiagnosticRequest) -> Bool {
@@ -412,10 +455,15 @@ final class FIXDLiveSession {
             invalidate(because: .invalidResponse(error.localizedDescription))
             return
         }
-        guard active?.written == true, let bytes = characteristic.value else { return }
+        guard let bytes = characteristic.value else { return }
+        let activeWrite = active?.written == true
+        guard activeWrite || pcmReplyCapture?.promptOffset != nil else { return }
+        let notification = Array(bytes)
+        pcmReplyCapture?.record(notification)
+        guard activeWrite else { return }
 
         do {
-            let replies = try framer.consume(Array(bytes)).filter {
+            let replies = try framer.consume(notification).filter {
                 !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             }
             guard !replies.isEmpty else { return }

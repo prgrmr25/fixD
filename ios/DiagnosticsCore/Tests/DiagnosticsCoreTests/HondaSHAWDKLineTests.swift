@@ -10,7 +10,7 @@ final class HondaSHAWDKLineTests: XCTestCase {
         XCTAssertEqual(packet.dropLast().reduce(0, &+), 0x93)
     }
 
-    func testOnlyAnExplicitFastInitSelectionQualifiesForAStandardRead() {
+    func testRecognizesOnlyForcedFastInitInProtocolReply() {
         XCTAssertTrue(HondaSHAWDKLine.confirmsForcedFastInit(" AT DPN\r5\r>"))
         for reply in ["A5", "7", "OK", "?", "5\r7", "5>>"] {
             XCTAssertFalse(HondaSHAWDKLine.confirmsForcedFastInit(reply), reply)
@@ -32,5 +32,19 @@ final class HondaSHAWDKLineTests: XCTestCase {
         XCTAssertEqual(HondaSHAWDKLine.classifyStandardReply("BUS INIT: ...ERROR"), .initializationFailed)
         XCTAssertEqual(HondaSHAWDKLine.classifyStandardReply("UNABLE TO CONNECT"), .initializationFailed)
         XCTAssertEqual(HondaSHAWDKLine.classifyStandardReply("OK"), .unrecognized)
+    }
+
+    func testVerifiesTheProbeUsingBothThePostReadProtocolAndTheResponse() {
+        let kwpReply = "86F1104100BE1B3013E4"
+        let canReply = "18DAF111064100BFBFA013"
+        XCTAssertEqual(HondaSHAWDKLine.assessStandardProbe(reply: kwpReply, protocolAfterRead: "5"), .validResponse)
+        XCTAssertEqual(HondaSHAWDKLine.assessStandardProbe(reply: kwpReply, protocolAfterRead: "7"), .protocolUnconfirmed)
+        XCTAssertEqual(HondaSHAWDKLine.assessStandardProbe(reply: kwpReply, protocolAfterRead: "A5"), .protocolUnconfirmed)
+        XCTAssertEqual(
+            HondaSHAWDKLine.assessStandardProbe(reply: canReply, protocolAfterRead: "5"),
+            .canResponse(responders: ["18DAF111"])
+        )
+        XCTAssertEqual(HondaSHAWDKLine.assessStandardProbe(reply: "NO DATA", protocolAfterRead: "7"), .protocolUnconfirmed)
+        XCTAssertEqual(HondaSHAWDKLine.assessStandardProbe(reply: "NO DATA", protocolAfterRead: "5"), .noData)
     }
 }
