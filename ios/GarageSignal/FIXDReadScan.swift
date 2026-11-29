@@ -95,7 +95,7 @@ enum FIXDReadScan {
     }
 
     enum ModuleOutcome {
-        case pcmCapture(confirmed: Int, snapshot: HondaPCMReadingsSnapshot?)
+        case pcmCapture(HondaPCMReadingsSnapshot?)
         case additionalReads(confirmed: Int, transmissionResult: HondaModuleProbeResult?)
         case response(HondaModuleProbeResult)
         case noResponse(HondaStandardControlStatus?)
@@ -363,10 +363,10 @@ enum FIXDReadScan {
             check: check,
             trace: trace
         )
+        if check.capturesPCMReadings(for: probe) {
+            return .pcmCapture(reply.pcmReadings)
+        }
         if probe == .powertrain, let confirmed = reply.additionalReadsConfirmed {
-            if case .pcmCapture = check {
-                return .pcmCapture(confirmed: confirmed, snapshot: reply.pcmReadings)
-            }
             return .additionalReads(confirmed: confirmed, transmissionResult: nil)
         }
         let capturedAt = Date.now

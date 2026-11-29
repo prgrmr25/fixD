@@ -451,7 +451,7 @@ final class BluetoothBridge: NSObject, ObservableObject {
         isStopRequested = false
         scanMode = mode
         scanTrace = []
-        if case .module(.powertrain, .pcmCapture) = mode {
+        if case .module(let probe, let check) = mode, check.capturesPCMReadings(for: probe) {
             pcmReadingsSnapshot = nil
         }
         if let probe = mode.moduleProbe {
@@ -538,7 +538,10 @@ final class BluetoothBridge: NSObject, ObservableObject {
                 }
             case .module(let probe, let check):
                 switch check {
-                case .standard: break
+                case .standard:
+                    if check.capturesPCMReadings(for: probe) {
+                        scanTrace.append("Scan: PCM oil warning and knock readings")
+                    }
                 case .comparePCMOutput: scanTrace.append("Scan: PCM output comparison")
                 case .additionalReads: scanTrace.append("Scan: Additional directed read tests")
                 case .pcmCapture(let condition, let oilWarningLamp):
@@ -566,9 +569,8 @@ final class BluetoothBridge: NSObject, ObservableObject {
                 }
                 guard liveSession === session, !Task.isCancelled else { return }
                 switch outcome {
-                case .pcmCapture(let confirmed, let snapshot):
+                case .pcmCapture(let snapshot):
                     pcmReadingsSnapshot = snapshot
-                    scanTrace.append("\(confirmed) of 2 VTEC and knock reads returned complete records.")
                     message = snapshot == nil
                         ? "No oil warning or knock values could be decoded. Share Module Scan has the details."
                         : "PCM readings captured. Share Module Scan has the underlying replies."

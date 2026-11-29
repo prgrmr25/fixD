@@ -194,6 +194,13 @@ final class FIXDLiveSession {
         case comparePCMOutput
         case additionalReads
         case pcmCapture(condition: PCMCaptureCondition, oilWarningLamp: OilWarningLamp)
+
+        func capturesPCMReadings(for probe: HondaModuleProbe) -> Bool {
+            switch self {
+            case .standard, .pcmCapture: return probe == .powertrain
+            case .comparePCMOutput, .additionalReads: return false
+            }
+        }
     }
 
     struct ModuleExchange {
@@ -303,8 +310,9 @@ final class FIXDLiveSession {
                 )
             }
 
+            let capturesPCMReadings = check.capturesPCMReadings(for: probe)
             var matchesOilWarningPCM = false
-            if case .pcmCapture = check, probe == .powertrain {
+            if capturesPCMReadings {
                 let identification = try await readModuleRecord(
                     .hondaModuleRead(.pcmIdentification), label: "PCM identification", trace: trace
                 )
@@ -317,15 +325,19 @@ final class FIXDLiveSession {
             let request = DiagnosticRequest.hondaData(probe)
             var reply = try await readModuleRecord(request, label: "Honda read", trace: trace)
             var pcmReadings: HondaPCMReadingsSnapshot?
-            if case .pcmCapture(_, let observedLamp) = check, probe == .powertrain {
-                let result = try await capturePCMReadings(
+            if capturesPCMReadings {
+                let observedLamp: OilWarningLamp?
+                if case .pcmCapture(_, let lamp) = check {
+                    observedLamp = lamp
+                } else {
+                    observedLamp = nil
+                }
+                pcmReadings = try await capturePCMReadings(
                     oilReply: reply,
                     matchesOilWarningPCM: matchesOilWarningPCM,
                     observedLamp: observedLamp,
                     trace: trace
                 )
-                additionalReadsConfirmed = result.confirmed
-                pcmReadings = result.snapshot
             }
             if check == .comparePCMOutput, probe == .powertrain, Self.endedEarly(reply, for: request) {
                 // Change only ASCII output spacing to test whether reply size affects truncation.
@@ -362,11 +374,8 @@ final class FIXDLiveSession {
             }
 
             let responders = try await restoreStandardConnection(trace: trace)
-            if responders.isEmpty {
-                switch check {
-                case .additionalReads, .pcmCapture: throw Failure.standardCANRestoreUnverified
-                case .standard, .comparePCMOutput: break
-                }
+            if responders.isEmpty, capturesPCMReadings || check == .additionalReads {
+                throw Failure.standardCANRestoreUnverified
             }
 
             try Task.checkCancellation()
@@ -406,9 +415,9 @@ final class FIXDLiveSession {
     private func capturePCMReadings(
         oilReply: String,
         matchesOilWarningPCM: Bool,
-        observedLamp: OilWarningLamp,
+        observedLamp: OilWarningLamp?,
         trace: (String) -> Void
-    ) async throws -> (confirmed: Int, snapshot: HondaPCMReadingsSnapshot?) {
+    ) async throws -> HondaPCMReadingsSnapshot? {
         var oilWarningActive: Bool?
         if let bit = ELMResponseParser.pcmOilPressureSwitchCandidateBit(reply: oilReply) {
             trace("Oil warning switch, raw 2661 bit: \(bit).")
@@ -416,7 +425,7 @@ final class FIXDLiveSession {
             let state = bit == 1
             if !matchesOilWarningPCM {
                 trace("The oil pressure warning state is unavailable for this PCM identification.")
-            } else if observedLamp != .notRecorded, (observedLamp == .on) != state {
+            } else if let observedLamp, observedLamp != .notRecorded, (observedLamp == .on) != state {
                 trace("The recorded dash light disagreed with the PCM warning indication. The On/Off result is unavailable.")
             } else {
                 oilWarningActive = state
@@ -427,10 +436,8 @@ final class FIXDLiveSession {
         }
 
         var knock: HondaPCMKnockReadings?
-        let confirmed = try await testAdditionalReads(
-            [.pcmRockerArmSwitches, .pcmKnock],
-            trace: trace
-        ) { read, reply in
+        let reads: [HondaModuleRead] = observedLamp == nil ? [.pcmKnock] : [.pcmRockerArmSwitches, .pcmKnock]
+        let confirmed = try await testAdditionalReads(reads, trace: trace) { read, reply in
             if read == .pcmKnock {
                 knock = ELMResponseParser.pcmKnockReferenceReadings(reply: reply)
             }
@@ -442,14 +449,14 @@ final class FIXDLiveSession {
             trace("The 2662 reply did not provide usable knock reference fields.")
         }
 
-        guard oilWarningActive != nil || knock != nil else { return (confirmed, nil) }
-        let snapshot = HondaPCMReadingsSnapshot(
+        trace("\(confirmed) of \(reads.count) additional PCM reads returned complete records.")
+        guard oilWarningActive != nil || knock != nil else { return nil }
+        return HondaPCMReadingsSnapshot(
             capturedAt: .now,
             ecu: HondaModuleProbe.powertrain.responseCANID,
             oilWarningActive: oilWarningActive,
             knock: knock
         )
-        return (confirmed, snapshot)
     }
 
     private func testAdditionalReads(

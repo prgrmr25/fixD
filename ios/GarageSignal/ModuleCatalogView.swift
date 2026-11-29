@@ -332,9 +332,12 @@ private struct ModuleDetailsView: View {
         let isPCM = probe == .powertrain
         let hasTestReads = isPCM || probe == .transmission
         let scanButtonTitle = hasTestReads ? "Scan module" : "Scan CAN candidate"
+        let scanDescription = isPCM
+            ? "Scan module reads the oil pressure warning and reference knock values. Share Module Scan includes timing and replies."
+            : "Requests a longer adapter receive window for targeted, read-only CAN. The shareable report includes timing and any replies."
         return section("\(probe.title) · read-only scan") {
             VStack(alignment: .leading, spacing: 12) {
-                Text("Requests a longer adapter receive window for targeted, read-only CAN. The shareable report includes timing and any replies.")
+                Text(scanDescription)
                     .font(.subheadline)
                     .foregroundStyle(GarageTheme.mutedText)
                 Text("Park the vehicle and turn the ignition on before scanning.")
@@ -442,6 +445,13 @@ private struct ModuleDetailsView: View {
         let snapshot = bridge.pcmReadingsSnapshot
         return section("Oil warning and knock readings") {
             VStack(alignment: .leading, spacing: 8) {
+                if snapshot?.oilWarningActive == nil && snapshot?.knock == nil {
+                    Text(vehicle.isAdapterConnected
+                         ? "Use Scan module above to collect these PCM readings."
+                         : "Connect to FIXD to scan for these readings.")
+                        .font(.subheadline)
+                        .foregroundStyle(GarageTheme.mutedText)
+                }
                 if let snapshot {
                     Text(snapshot.referenceSource)
                         .font(.caption.monospaced())
@@ -478,7 +488,7 @@ private struct ModuleDetailsView: View {
     private var pcmOilAndKnockCapture: some View {
         DisclosureGroup("Oil switch and knock capture") {
             VStack(alignment: .leading, spacing: 8) {
-                Text("Pairs your dash light observation with read-only PCM replies for the oil warning switch, VTEC, and knock. Pressure in PSI requires a separate measurement.")
+                Text("Record the parked condition and dash light observation to compare with the PCM oil warning reading. This capture also collects VTEC switch evidence. Pressure in PSI requires a separate measurement.")
                     .font(.caption)
                     .foregroundStyle(GarageTheme.mutedText)
 
@@ -502,7 +512,7 @@ private struct ModuleDetailsView: View {
                     pcmOilWarningLamp = .notRecorded
                 }
 
-                Button("Capture PCM data", systemImage: "waveform.path") {
+                Button("Capture dash light and VTEC evidence", systemImage: "waveform.path") {
                     guard let condition = pcmCaptureCondition else { return }
                     bridge.capturePCMData(condition: condition, oilWarningLamp: pcmOilWarningLamp)
                     pcmCaptureCondition = nil

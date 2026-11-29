@@ -195,7 +195,10 @@ private struct SignalRow: View {
             VStack(alignment: .leading, spacing: 3) {
                 Text(signal.title)
                     .font(.subheadline.weight(.medium))
-                if let note = signal.note ?? emptyValueNote {
+                let note = values.isEmpty && signal.pcmField != nil
+                    ? "Run Scan module in Engine and PCM."
+                    : signal.note ?? emptyValueNote
+                if let note {
                     Text(note)
                         .font(.caption)
                         .foregroundStyle(GarageTheme.mutedText)
