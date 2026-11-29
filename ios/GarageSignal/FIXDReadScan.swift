@@ -88,6 +88,7 @@ enum FIXDReadScan {
     }
 
     enum ModuleOutcome {
+        case additionalReads(confirmed: Int, transmissionResult: HondaModuleProbeResult?)
         case response(HondaModuleProbeResult)
         case noResponse(HondaStandardControlStatus?)
         case rejected(UInt8)
@@ -343,7 +344,7 @@ enum FIXDReadScan {
         _ probe: HondaModuleProbe,
         using session: FIXDLiveSession,
         connection: Connection,
-        comparePCMOutput: Bool,
+        check: FIXDLiveSession.ModuleCheck,
         trace: (String) -> Void
     ) async throws -> ModuleOutcome {
         guard connection.sessionID == ObjectIdentifier(session) else { throw Failure.mismatchedConnection }
@@ -351,9 +352,12 @@ enum FIXDReadScan {
         let reply = try await session.readModule(
             probe,
             checkDirectedOBD: connection.responders.contains(probe.responseCANID),
-            comparePCMOutput: comparePCMOutput,
+            check: check,
             trace: trace
         )
+        if probe == .powertrain, let confirmed = reply.additionalReadsConfirmed {
+            return .additionalReads(confirmed: confirmed, transmissionResult: nil)
+        }
         let capturedAt = Date.now
         let control = reply.directedControl.map { probe.standardControlStatus(reply: $0) }
         let answers = try optionalAnswers(reply.hondaReply, for: .hondaData(probe))
@@ -366,8 +370,12 @@ enum FIXDReadScan {
                     capturedAt: capturedAt
                 )
                 : nil
-            return .response(.init(probe: probe, responder: answer.responder.hexIdentifier,
-                                   payload: payload, transmission: transmission))
+            let result = HondaModuleProbeResult(probe: probe, responder: answer.responder.hexIdentifier,
+                                                payload: payload, transmission: transmission)
+            if let confirmed = reply.additionalReadsConfirmed {
+                return .additionalReads(confirmed: confirmed, transmissionResult: result)
+            }
+            return .response(result)
         }
         if case .negativeResponse(let code) = answer.outcome {
             return .rejected(code)

@@ -39,6 +39,7 @@ final class GarageSignalUITests: XCTestCase {
         XCTAssertTrue(pcm.waitForExistence(timeout: 5))
         XCTAssertTrue(app.buttons["connect-module-fixd"].exists)
         XCTAssertFalse(app.buttons["compare-pcm-output"].exists)
+        XCTAssertFalse(app.buttons["test-module-reads"].exists)
         let misfireConnect = app.buttons["connect-misfire-fixd"]
         for _ in 0..<4 where !misfireConnect.isHittable {
             app.scrollViews.firstMatch.swipeUp()
@@ -47,6 +48,14 @@ final class GarageSignalUITests: XCTestCase {
         XCTAssertFalse(app.buttons["read-misfire-counts"].exists)
         XCTAssertFalse(app.buttons["share-misfire-scan"].exists)
         pcm.buttons.firstMatch.tap()
+        XCTAssertTrue(moduleList.waitForExistence(timeout: 5))
+
+        app.buttons["transmission"].tap()
+        let transmission = app.navigationBars["Automatic transmission"]
+        XCTAssertTrue(transmission.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["connect-module-fixd"].exists)
+        XCTAssertFalse(app.buttons["test-module-reads"].exists)
+        transmission.buttons.firstMatch.tap()
         XCTAssertTrue(moduleList.waitForExistence(timeout: 5))
 
         app.buttons["shawd"].tap()

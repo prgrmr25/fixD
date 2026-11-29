@@ -14,6 +14,8 @@ The SH-AWD screen also has a standard K-line compatibility check. It confirms an
 
 PCM reports include receive notification sizes and the adapter prompt position. After an incomplete PCM reply, the app observes late Bluetooth bytes for 200 ms. Those bytes stay in the report and outside the diagnostic parser. If FIXD never sends a prompt, the PCM report preserves the first 512 received bytes as unfinished adapter output.
 
+Separate PCM and transmission actions run fixed, read-only CAN tests. The PCM action reads identifiers 2600 and 2660 with the same addressing and receive settings as 2661. The transmission action uses its established 2200 and 2201 exchange as the baseline for candidate solenoid and switch reads 2220 and 2221. A valid candidate reply requires the expected responder, response identifier, and complete payload length. The shareable report records each attempt and CAN restore. Candidate data stays raw pending on-vehicle validation.
+
 DiagnosticsCore decodes complete SAE J1979 service 01 payloads. Replay tests exercise RPM, vehicle speed, coolant, paged capabilities, oil temperature, module voltage, ignition advance, and both banks of fuel trims.
 
 ## Build

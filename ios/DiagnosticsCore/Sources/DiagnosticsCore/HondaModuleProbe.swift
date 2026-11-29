@@ -86,3 +86,26 @@ public enum HondaModuleProbe: String, CaseIterable, Sendable, Hashable {
         }
     }
 }
+
+/// Additional read-only Honda data records. Support is determined by a valid ECU reply.
+public enum HondaModuleRead: UInt16, CaseIterable, Sendable {
+    case pcmIdentification = 0x2600
+    case pcmSameLengthControl = 0x2660
+    case transmissionSolenoids = 0x2220
+    case transmissionSwitches = 0x2221
+
+    public var probe: HondaModuleProbe {
+        switch self {
+        case .pcmIdentification, .pcmSameLengthControl: return .powertrain
+        case .transmissionSolenoids, .transmissionSwitches: return .transmission
+        }
+    }
+
+    public var expectedBodyLength: Int {
+        switch self {
+        case .pcmIdentification: return 10
+        case .pcmSameLengthControl: return 54
+        case .transmissionSolenoids, .transmissionSwitches: return 36
+        }
+    }
+}

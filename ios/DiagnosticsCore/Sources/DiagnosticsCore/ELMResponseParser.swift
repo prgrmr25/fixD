@@ -13,18 +13,21 @@ public enum DiagnosticRequest: Equatable, Sendable {
     case troubleCodes(TroubleCodeCategory)
     case hondaData(HondaModuleProbe)
     case hondaTransmissionData
+    case hondaModuleRead(HondaModuleRead)
 
     public var requestPayload: [UInt8] {
         switch self {
         case let .currentData(pid): return pid.requestPayload
         case let .monitorData(monitor): return monitor.requestPayload
         case let .troubleCodes(category): return [category.rawValue]
-        case let .hondaData(probe):
-            let identifier = probe.dataIdentifier
-            return [0x22, UInt8(identifier >> 8), UInt8(truncatingIfNeeded: identifier)]
-        case .hondaTransmissionData:
-            return [0x22, 0x22, 0x01]
+        case let .hondaData(probe): return Self.hondaPayload(for: probe.dataIdentifier)
+        case .hondaTransmissionData: return Self.hondaPayload(for: 0x2201)
+        case let .hondaModuleRead(read): return Self.hondaPayload(for: read.rawValue)
         }
+    }
+
+    private static func hondaPayload(for identifier: UInt16) -> [UInt8] {
+        [0x22, UInt8(identifier >> 8), UInt8(truncatingIfNeeded: identifier)]
     }
 
     fileprivate var service: UInt8 { requestPayload[0] }
@@ -33,6 +36,7 @@ public enum DiagnosticRequest: Equatable, Sendable {
         switch self {
         case let .hondaData(probe): return probe.responseCANID
         case .hondaTransmissionData: return HondaModuleProbe.transmission.responseCANID
+        case let .hondaModuleRead(read): return read.probe.responseCANID
         case .currentData, .monitorData, .troubleCodes: return nil
         }
     }
@@ -112,7 +116,7 @@ public enum ELMResponseError: LocalizedError, Equatable {
         case let .invalidTroubleCodes(responder):
             return "ECU \(responder.hexIdentifier) returned an invalid trouble-code list."
         case let .invalidManufacturerData(responder):
-            return "ECU \(responder.hexIdentifier) returned an incomplete manufacturer data record."
+            return "ECU \(responder.hexIdentifier) returned a manufacturer data record with an invalid length."
         case let .conflictingResponses(responder):
             return "ECU \(responder.hexIdentifier) returned conflicting responses."
         }
@@ -340,14 +344,18 @@ public enum ELMResponseParser {
                     codes.append(troubleCode(value))
                 }
                 outcome = .troubleCodes(codes)
-            case .hondaData, .hondaTransmissionData:
+            case .hondaData, .hondaTransmissionData, .hondaModuleRead:
                 guard payload.count > 3 else {
                     throw ELMResponseError.invalidManufacturerData(responder: responder)
                 }
                 guard payload[1...2].elementsEqual(request.requestPayload.dropFirst()) else {
                     throw ELMResponseError.unexpectedResponse(responder: responder)
                 }
-                outcome = .manufacturerData(Array(payload.dropFirst(3)))
+                let body = payload.dropFirst(3)
+                if case let .hondaModuleRead(read) = request, body.count != read.expectedBodyLength {
+                    throw ELMResponseError.invalidManufacturerData(responder: responder)
+                }
+                outcome = .manufacturerData(Array(body))
             }
         }
         return DiagnosticResponse(responder: responder, payload: payload, outcome: outcome)

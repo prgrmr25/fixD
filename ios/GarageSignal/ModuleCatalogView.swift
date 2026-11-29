@@ -320,7 +320,9 @@ private struct ModuleDetailsView: View {
     }
 
     private func moduleScan(_ probe: HondaModuleProbe) -> some View {
-        let scanButtonTitle = probe == .powertrain || probe == .transmission ? "Scan module" : "Scan CAN candidate"
+        let isPCM = probe == .powertrain
+        let hasTestReads = isPCM || probe == .transmission
+        let scanButtonTitle = hasTestReads ? "Scan module" : "Scan CAN candidate"
         return section("\(probe.title) · read-only scan") {
             VStack(alignment: .leading, spacing: 12) {
                 Text("Requests a longer adapter receive window for targeted, read-only CAN. The shareable report includes timing and any replies.")
@@ -338,7 +340,28 @@ private struct ModuleDetailsView: View {
                     .disabled(!bridge.canStartModuleProbe)
                     .accessibilityIdentifier("scan-module")
 
-                    if probe == .powertrain {
+                    if hasTestReads {
+                        let details = isPCM
+                            ? "Reads PCM data lists 2600, 2660, and 2661."
+                            : "Checks candidate transmission solenoid and switch data."
+                        VStack(alignment: .leading, spacing: 6) {
+                            Button(
+                                isPCM ? "Run PCM comparison reads" : "Run transmission data tests",
+                                systemImage: "checklist"
+                            ) {
+                                bridge.testModuleReads(probe)
+                            }
+                            .buttonStyle(.bordered)
+                            .disabled(!bridge.canStartModuleProbe)
+                            .accessibilityIdentifier("test-module-reads")
+
+                            Text(details + " Share Module Scan includes the results and any returned frames.")
+                                .font(.caption)
+                                .foregroundStyle(GarageTheme.mutedText)
+                        }
+                    }
+
+                    if isPCM {
                         VStack(alignment: .leading, spacing: 6) {
                             Button("Compare PCM reply formatting", systemImage: "text.alignleft") {
                                 bridge.scanModule(.powertrain, comparePCMOutput: true)

@@ -329,7 +329,7 @@ final class BluetoothBridge: NSObject, ObservableObject {
 
     private enum ScanMode: Equatable {
         case snapshot, continuous, misfire, shawdKLine
-        case module(HondaModuleProbe, comparePCMOutput: Bool)
+        case module(HondaModuleProbe, check: FIXDLiveSession.ModuleCheck)
 
         var moduleProbe: HondaModuleProbe? {
             if case .module(let probe, _) = self { return probe }
@@ -372,7 +372,12 @@ final class BluetoothBridge: NSObject, ObservableObject {
 
     func scanModule(_ probe: HondaModuleProbe, comparePCMOutput: Bool = false) {
         guard canStartModuleProbe else { return }
-        startScan(mode: .module(probe, comparePCMOutput: comparePCMOutput))
+        startScan(mode: .module(probe, check: comparePCMOutput ? .comparePCMOutput : .standard))
+    }
+
+    func testModuleReads(_ probe: HondaModuleProbe) {
+        guard canStartModuleProbe, probe == .powertrain || probe == .transmission else { return }
+        startScan(mode: .module(probe, check: .additionalReads))
     }
 
     func scanSHAWDKLine() {
@@ -519,8 +524,12 @@ final class BluetoothBridge: NSObject, ObservableObject {
                     guard liveSession === session, !Task.isCancelled else { return }
                     scanTrace.append(entry)
                 }
-            case .module(let probe, let comparePCMOutput):
-                if comparePCMOutput { scanTrace.append("Scan: PCM output comparison") }
+            case .module(let probe, let check):
+                switch check {
+                case .standard: break
+                case .comparePCMOutput: scanTrace.append("Scan: PCM output comparison")
+                case .additionalReads: scanTrace.append("Scan: Additional directed read tests")
+                }
                 scanTrace.append("Protocol: " + connection.vehicleProtocol)
                 scanTrace.append("Standard responders before scan: " + connection.responders.joined(separator: ", "))
                 guard connection.supportsHondaModuleProbes else {
@@ -534,13 +543,16 @@ final class BluetoothBridge: NSObject, ObservableObject {
                     probe,
                     using: session,
                     connection: connection,
-                    comparePCMOutput: comparePCMOutput
+                    check: check
                 ) { entry in
                     guard liveSession === session, !Task.isCancelled else { return }
                     scanTrace.append(entry)
                 }
                 guard liveSession === session, !Task.isCancelled else { return }
                 switch outcome {
+                case .additionalReads(let confirmed, let transmissionResult):
+                    moduleProbeResult[probe] = transmissionResult
+                    message = "\(confirmed) of 2 test reads returned complete records. Share Module Scan has the details."
                 case .response(let result):
                     moduleProbeResult[probe] = result
                     if result.transmission != nil {

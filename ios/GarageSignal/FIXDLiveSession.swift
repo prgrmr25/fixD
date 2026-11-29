@@ -162,7 +162,7 @@ final class FIXDLiveSession {
     func read(_ request: DiagnosticRequest) async throws -> String {
         guard case .ready = phase else { throw terminalFailure ?? Failure.notReady }
         switch request {
-        case .hondaData, .hondaTransmissionData: throw Failure.moduleAddressRequired
+        case .hondaData, .hondaTransmissionData, .hondaModuleRead: throw Failure.moduleAddressRequired
         case .currentData, .troubleCodes, .monitorData: break
         }
         let timeout: Duration
@@ -174,10 +174,17 @@ final class FIXDLiveSession {
         return try await exchange(ASCIIPromptFramer.encode(request), timeout: timeout)
     }
 
+    enum ModuleCheck: Equatable {
+        case standard
+        case comparePCMOutput
+        case additionalReads
+    }
+
     struct ModuleExchange {
         let directedControl: String?
         let hondaReply: String
         let transmissionDataReply: String?
+        let additionalReadsConfirmed: Int?
     }
 
     /// Temporarily forces standard ISO 14230-4 (fast init), then restores the usual adapter settings.
@@ -244,7 +251,7 @@ final class FIXDLiveSession {
     func readModule(
         _ probe: HondaModuleProbe,
         checkDirectedOBD: Bool,
-        comparePCMOutput: Bool,
+        check: ModuleCheck,
         trace: (String) -> Void
     ) async throws -> ModuleExchange {
         guard case .ready = phase else { throw terminalFailure ?? Failure.notReady }
@@ -269,9 +276,19 @@ final class FIXDLiveSession {
             // Observe the standard control before narrowing the receive filter.
             try await selectModuleSetting("ATCRA" + probe.responseCANID, optional: true, trace: trace)
             try await configureModuleReceiveWindow(trace: trace)
+
+            var additionalReadsConfirmed: Int?
+            if check == .additionalReads, probe == .powertrain {
+                trace("Comparing a short PCM record with a same-length control and the original data list.")
+                additionalReadsConfirmed = try await testAdditionalReads(
+                    [.pcmIdentification, .pcmSameLengthControl],
+                    trace: trace
+                )
+            }
+
             let request = DiagnosticRequest.hondaData(probe)
             var reply = try await readModuleRecord(request, label: "Honda read", trace: trace)
-            if comparePCMOutput, probe == .powertrain, Self.endedEarly(reply, for: request) {
+            if check == .comparePCMOutput, probe == .powertrain, Self.endedEarly(reply, for: request) {
                 // Change only ASCII output spacing to test whether reply size affects truncation.
                 // The directed address, receive timing, and flow control stay the same.
                 if try await selectModuleSetting("ATS1", optional: true, trace: trace) {
@@ -287,15 +304,26 @@ final class FIXDLiveSession {
                 }
             }
             var transmissionDataReply: String?
-            if probe == .transmission, HondaAutomaticTransmission.identification(reply: reply) != nil {
-                transmissionDataReply = try await readModuleRecord(
-                    .hondaTransmissionData,
-                    label: "Transmission data list",
-                    trace: trace
-                )
+            if probe == .transmission {
+                if HondaAutomaticTransmission.identification(reply: reply) != nil {
+                    transmissionDataReply = try await readModuleRecord(
+                        .hondaTransmissionData,
+                        label: "Transmission data list",
+                        trace: trace
+                    )
+                    if check == .additionalReads {
+                        additionalReadsConfirmed = try await testAdditionalReads(
+                            [.transmissionSolenoids, .transmissionSwitches],
+                            trace: trace
+                        )
+                    }
+                } else if check == .additionalReads {
+                    trace("The transmission identification read did not validate. Candidate data tests were skipped.")
+                }
             }
 
-            try await restoreStandardConnection(trace: trace)
+            let responders = try await restoreStandardConnection(trace: trace)
+            if check == .additionalReads, responders.isEmpty { throw Failure.standardCANRestoreUnverified }
 
             try Task.checkCancellation()
             guard case .configuring = phase else { throw terminalFailure ?? Failure.notReady }
@@ -303,7 +331,8 @@ final class FIXDLiveSession {
             return ModuleExchange(
                 directedControl: directedControl,
                 hondaReply: reply,
-                transmissionDataReply: transmissionDataReply
+                transmissionDataReply: transmissionDataReply,
+                additionalReadsConfirmed: additionalReadsConfirmed
             )
         } catch {
             // A timed-out request or failed restore must not leave a usable targeted header.
@@ -329,10 +358,28 @@ final class FIXDLiveSession {
         return responders
     }
 
+    private func testAdditionalReads(_ reads: [HondaModuleRead], trace: (String) -> Void) async throws -> Int {
+        var confirmed = 0
+        for read in reads {
+            let request = DiagnosticRequest.hondaModuleRead(read)
+            let reply = try await readModuleRecord(request, label: "Honda read test", trace: trace)
+            if let response = try? ELMResponseParser.parse(reply, for: request).first,
+               case .manufacturerData = response.outcome {
+                confirmed += 1
+            }
+        }
+        return confirmed
+    }
+
     private func readModuleRecord(_ request: DiagnosticRequest, label: String, trace: (String) -> Void) async throws -> String {
         let bytes = ASCIIPromptFramer.encode(request)
         let command = String(decoding: bytes.dropLast(), as: UTF8.self)
-        if request == .hondaData(.powertrain) { pcmReplyCapture = AdapterReplyCapture() }
+        switch request {
+        case .hondaData(.powertrain), .hondaModuleRead(.pcmIdentification), .hondaModuleRead(.pcmSameLengthControl):
+            pcmReplyCapture = AdapterReplyCapture()
+        default:
+            break
+        }
         defer {
             if let capture = pcmReplyCapture {
                 pcmReplyCapture = nil
@@ -349,7 +396,11 @@ final class FIXDLiveSession {
                 trace("ECU \(responder.hexIdentifier) delivered \(received) of \(declared) announced ISO-TP payload bytes.")
             }
             if let response = responses.first {
-                trace("ECU \(response.responder.hexIdentifier) delivered a complete \(response.payload.count)-byte ISO-TP payload.")
+                if case .negativeResponse(let code) = response.outcome {
+                    trace("ECU \(response.responder.hexIdentifier) declined the read with code " + String(format: "0x%02X.", Int(code)))
+                } else {
+                    trace("ECU \(response.responder.hexIdentifier) delivered a complete \(response.payload.count)-byte ISO-TP payload.")
+                }
             }
         } catch ELMResponseError.noData {
             trace("No module response frames were returned.")
