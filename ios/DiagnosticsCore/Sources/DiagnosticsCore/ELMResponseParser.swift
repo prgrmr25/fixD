@@ -14,6 +14,7 @@ public enum DiagnosticRequest: Equatable, Sendable {
     case hondaData(HondaModuleProbe)
     case hondaTransmissionData
     case hondaModuleRead(HondaModuleRead)
+    case hondaPCMKnockAndIdentification
 
     public var requestPayload: [UInt8] {
         switch self {
@@ -23,6 +24,7 @@ public enum DiagnosticRequest: Equatable, Sendable {
         case let .hondaData(probe): return Self.hondaPayload(for: probe.dataIdentifier)
         case .hondaTransmissionData: return Self.hondaPayload(for: 0x2201)
         case let .hondaModuleRead(read): return Self.hondaPayload(for: read.rawValue)
+        case .hondaPCMKnockAndIdentification: return [0x22, 0x26, 0x62, 0x26, 0x00]
         }
     }
 
@@ -37,6 +39,7 @@ public enum DiagnosticRequest: Equatable, Sendable {
         case let .hondaData(probe): return probe.responseCANID
         case .hondaTransmissionData: return HondaModuleProbe.transmission.responseCANID
         case let .hondaModuleRead(read): return read.probe.responseCANID
+        case .hondaPCMKnockAndIdentification: return HondaModuleProbe.powertrain.responseCANID
         case .currentData, .monitorData, .troubleCodes: return nil
         }
     }
@@ -132,10 +135,20 @@ public struct HondaPCMKnockReadings: Equatable, Sendable {
     public let isPartial: Bool
 }
 
+/// A complete 2662 body extracted from a grouped PCM read.
+public struct HondaPCMGroupedKnockRecord: Equatable, Sendable {
+    public let body: [UInt8]
+    public let isCompleteTransfer: Bool
+}
+
 /// Parses one completed ELM-style reply from an ISO 15765-4 CAN session with
 /// headers and ISO-TP PCI bytes visible. Spaces and a final prompt are optional.
 public enum ELMResponseParser {
     private static let hondaResponseHeaderLength = 3
+    private static let mdxPCMSignature: [UInt8] = [0x40, 0x10, 0x20, 0x00, 0x01]
+    private static let groupedKnockEnd = hondaResponseHeaderLength + HondaModuleRead.pcmKnock.expectedBodyLength
+    private static let groupedIdentificationStart = groupedKnockEnd + 2
+    private static let groupedPayloadLength = groupedIdentificationStart + HondaModuleRead.pcmIdentification.expectedBodyLength
     private static let adapterStatuses: Set<String> = [
         "?", "OK", "STOPPED", "UNABLE TO CONNECT", "BUS BUSY", "BUS ERROR",
         "BUS INIT: ERROR", "CAN ERROR", "BUFFER FULL", "DATA ERROR", "<DATA ERROR",
@@ -160,7 +173,44 @@ public enum ELMResponseParser {
         let request = DiagnosticRequest.hondaModuleRead(.pcmIdentification)
         guard let response = try? parse(identificationReply, for: request).first,
               case .manufacturerData(let body) = response.outcome else { return false }
-        return body.prefix(5).elementsEqual([0x40, 0x10, 0x20, 0x00, 0x01])
+        return body.starts(with: mdxPCMSignature)
+    }
+
+    /// The prior identification reply must be a completed 2600 read from the same session.
+    /// Supplying it allows report-only recovery from exactly 62 of the grouped reply's 69 bytes.
+    public static func pcmGroupedKnockRecord(
+        reply: String,
+        identificationReply: String? = nil
+    ) -> HondaPCMGroupedKnockRecord? {
+        let identityPrefix = mdxPCMSignature.prefix(3)
+        var recoveredBody: [UInt8]?
+        do {
+            let responses = try parseReply(reply, for: .hondaPCMKnockAndIdentification, limitingToResponder: nil) {
+                _, transfer, precedingResponse in
+                guard precedingResponse == nil, transfer.length == groupedPayloadLength,
+                      transfer.payload.count == groupedIdentificationStart + identityPrefix.count else { return }
+                recoveredBody = groupedKnockBody(from: transfer.payload, identityPrefix: identityPrefix)
+            }
+            guard let response = responses.first,
+                  case .manufacturerData(let body) = response.outcome else { return nil }
+            return HondaPCMGroupedKnockRecord(body: body, isCompleteTransfer: true)
+        } catch ELMResponseError.incompleteTransport {
+            guard let recoveredBody, let identificationReply,
+                  matchesMDXOilWarningPCM(identificationReply: identificationReply) else { return nil }
+            return HondaPCMGroupedKnockRecord(body: recoveredBody, isCompleteTransfer: false)
+        } catch {
+            return nil
+        }
+    }
+
+    private static func groupedKnockBody(from payload: [UInt8], identityPrefix: ArraySlice<UInt8>) -> [UInt8]? {
+        let dids = DiagnosticRequest.hondaPCMKnockAndIdentification.requestPayload.dropFirst()
+        guard payload.count >= groupedIdentificationStart + identityPrefix.count,
+              payload[0] == 0x62,
+              payload[1..<hondaResponseHeaderLength].elementsEqual(dids.prefix(2)),
+              payload[groupedKnockEnd..<groupedIdentificationStart].elementsEqual(dids.suffix(2)),
+              payload[groupedIdentificationStart...].starts(with: identityPrefix) else { return nil }
+        return Array(payload[hondaResponseHeaderLength..<groupedKnockEnd])
     }
 
     /// Returns opaque body bytes from one matched Honda read, including a validated initial sequence.
@@ -428,6 +478,14 @@ public enum ELMResponseParser {
                     codes.append(troubleCode(value))
                 }
                 outcome = .troubleCodes(codes)
+            case .hondaPCMKnockAndIdentification:
+                guard payload.count == groupedPayloadLength else {
+                    throw ELMResponseError.invalidManufacturerData(responder: responder)
+                }
+                guard let body = groupedKnockBody(from: payload, identityPrefix: mdxPCMSignature[...]) else {
+                    throw ELMResponseError.unexpectedResponse(responder: responder)
+                }
+                outcome = .manufacturerData(body)
             case .hondaData, .hondaTransmissionData, .hondaModuleRead:
                 guard payload.count > 3 else {
                     throw ELMResponseError.invalidManufacturerData(responder: responder)

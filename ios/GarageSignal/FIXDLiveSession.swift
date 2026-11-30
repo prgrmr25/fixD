@@ -162,7 +162,8 @@ final class FIXDLiveSession {
     func read(_ request: DiagnosticRequest) async throws -> String {
         guard case .ready = phase else { throw terminalFailure ?? Failure.notReady }
         switch request {
-        case .hondaData, .hondaTransmissionData, .hondaModuleRead: throw Failure.moduleAddressRequired
+        case .hondaData, .hondaTransmissionData, .hondaModuleRead, .hondaPCMKnockAndIdentification:
+            throw Failure.moduleAddressRequired
         case .currentData, .troubleCodes, .monitorData: break
         }
         let timeout: Duration
@@ -215,6 +216,7 @@ final class FIXDLiveSession {
         let transmissionDataReply: String?
         let additionalReads: ModuleReadTally?
         let pcmReadings: HondaPCMReadingsSnapshot?
+        let recoveredGroupedKnock: Bool
     }
 
     /// Temporarily forces standard ISO 14230-4 (fast init), then restores the usual adapter settings.
@@ -318,19 +320,22 @@ final class FIXDLiveSession {
             }
 
             let capturesPCMReadings = check.capturesPCMReadings(for: probe)
-            var matchesOilWarningPCM = false
+            var matchingPCMIdentification: String?
             if capturesPCMReadings || collectsKnockEvidence {
                 let identification = try await readModuleRecord(
                     .hondaModuleRead(.pcmIdentification), label: "PCM identification", trace: trace
                 )
-                matchesOilWarningPCM = ELMResponseParser.matchesMDXOilWarningPCM(identificationReply: identification)
-                trace(matchesOilWarningPCM
+                if ELMResponseParser.matchesMDXOilWarningPCM(identificationReply: identification) {
+                    matchingPCMIdentification = identification
+                }
+                trace(matchingPCMIdentification != nil
                       ? "The PCM identification matches the tested MDX profile."
                       : "The PCM identification did not confirm the tested MDX profile.")
             }
 
             let request: DiagnosticRequest = collectsKnockEvidence ? .hondaModuleRead(.pcmKnock) : .hondaData(probe)
             var reply = try await readModuleRecord(request, label: "Honda read", trace: trace)
+            var recoveredGroupedKnock = false
             if collectsKnockEvidence {
                 if let note = HondaModuleDataReport.note(for: .pcmKnock, reply: reply) { trace(note) }
                 additionalReads = try await testAdditionalReads(
@@ -340,11 +345,10 @@ final class FIXDLiveSession {
                 )
                 // The tested truncation leaves 52 body bytes and drops only the final CAN frame.
                 if ELMResponseParser.hondaReadBodyPrefix(reply: reply, for: .pcmKnock)?.count == 52 {
-                    if matchesOilWarningPCM, filterAccepted {
-                        if let completeReply = try await recoverKnockReply(trace: trace) {
-                            reply = completeReply
-                            if let note = HondaModuleDataReport.note(for: .pcmKnock, reply: reply) { trace(note) }
-                        }
+                    if let matchingPCMIdentification, filterAccepted {
+                        recoveredGroupedKnock = try await recoverKnockRecord(
+                            identificationReply: matchingPCMIdentification, trace: trace
+                        )
                     } else {
                         trace("The PCM reply retry requires the tested PCM identity and an acknowledged exact receive filter.")
                     }
@@ -360,7 +364,7 @@ final class FIXDLiveSession {
                 }
                 pcmReadings = try await capturePCMReadings(
                     oilReply: reply,
-                    matchesOilWarningPCM: matchesOilWarningPCM,
+                    matchesOilWarningPCM: matchingPCMIdentification != nil,
                     observedLamp: observedLamp,
                     trace: trace
                 )
@@ -416,7 +420,8 @@ final class FIXDLiveSession {
                 hondaReply: reply,
                 transmissionDataReply: transmissionDataReply,
                 additionalReads: additionalReads,
-                pcmReadings: pcmReadings
+                pcmReadings: pcmReadings,
+                recoveredGroupedKnock: recoveredGroupedKnock
             )
         } catch {
             // A timed-out request or failed restore must not leave a usable targeted header.
@@ -511,49 +516,33 @@ final class FIXDLiveSession {
         return ModuleReadTally(confirmed: confirmed, attempted: reads.count)
     }
 
-    private func recoverKnockReply(trace: (String) -> Void) async throws -> String? {
-        guard try await selectModuleSetting("ATCFC1", optional: true, trace: trace),
-              try await selectModuleSetting("ATCAF0", optional: true, trace: trace) else {
-            trace("The adapter declined the raw CAN comparison settings.")
-            return nil
-        }
-
-        trace("Testing raw CAN with all eight request bytes supplied, including the zero padding.")
-        let identity = PCMReplyRecoveryRead.rawIdentification
-        let identityReply = try await readModuleRecord(
-            identity.request, label: "Padded raw CAN PCM identification", trace: trace, recoveryRead: identity
+    private func recoverKnockRecord(identificationReply: String, trace: (String) -> Void) async throws -> Bool {
+        trace("Requesting 2662 and the known 2600 identification together so frame 28 can carry a full data segment.")
+        let groupedReply = try await readModuleRecord(
+            .hondaPCMKnockAndIdentification, label: "Grouped PCM read", trace: trace
         )
-        guard ELMResponseParser.matchesMDXOilWarningPCM(identificationReply: identityReply) else {
-            trace("The padded raw CAN request did not reproduce the expected PCM identification. The raw 2662 retry was skipped.")
-            return nil
+        guard let record = ELMResponseParser.pcmGroupedKnockRecord(
+            reply: groupedReply, identificationReply: identificationReply
+        ) else {
+            trace("The grouped reply did not validate all 54 knock data bytes. The original reply was retained.")
+            return false
         }
-
-        let raw = PCMReplyRecoveryRead.rawKnock
-        let rawReply = try await readModuleRecord(
-            raw.request, label: "Padded raw CAN Honda retry", trace: trace, recoveryRead: raw
-        )
-        guard Self.completeKnockReply(rawReply) else {
-            trace("The padded raw CAN retry did not return a complete record. The initial incomplete reply was retained.")
-            return nil
+        if record.isCompleteTransfer {
+            trace("The grouped reply returned all 69 payload bytes, including the last two 2662 bytes in frame 28.")
+        } else {
+            trace("Frame 28 supplied the last two 2662 bytes and the start of the known identification. The remainder of the grouped transfer was missing.")
         }
-        trace("The padded raw CAN retry returned a complete 2662 record, including frame 28.")
-        return rawReply
-    }
-
-    private static func completeKnockReply(_ reply: String) -> Bool {
-        guard let response = try? ELMResponseParser.parse(reply, for: .hondaModuleRead(.pcmKnock)).first,
-              case .manufacturerData = response.outcome else { return false }
+        trace(HondaModuleDataReport.groupedKnockNote(body: record.body))
         return true
     }
 
     private func readModuleRecord(
-        _ request: DiagnosticRequest, label: String, trace: (String) -> Void,
-        recoveryRead: PCMReplyRecoveryRead? = nil
+        _ request: DiagnosticRequest, label: String, trace: (String) -> Void
     ) async throws -> String {
-        let bytes = recoveryRead?.bytes ?? ASCIIPromptFramer.encode(request)
+        let bytes = ASCIIPromptFramer.encode(request)
         let command = String(decoding: bytes.dropLast(), as: UTF8.self)
         switch request {
-        case .hondaData(.powertrain):
+        case .hondaData(.powertrain), .hondaPCMKnockAndIdentification:
             pcmReplyCapture = AdapterReplyCapture()
         case .hondaModuleRead(let read) where read.probe == .powertrain:
             pcmReplyCapture = AdapterReplyCapture()
@@ -567,11 +556,10 @@ final class FIXDLiveSession {
             }
         }
         let started = DispatchTime.now().uptimeNanoseconds
-        let rawReply = try await exchange(bytes, timeout: .seconds(10))
+        let reply = try await exchange(bytes, timeout: .seconds(10))
         let milliseconds = (DispatchTime.now().uptimeNanoseconds - started) / 1_000_000
-        trace(Self.traceLine(label + " " + command, reply: rawReply))
+        trace(Self.traceLine(label + " " + command, reply: reply))
         trace("\(label) \(command) completed in \(milliseconds) ms through the adapter prompt.")
-        let reply = recoveryRead?.replyForParsing(rawReply) ?? rawReply
         do {
             let responses = try ELMResponseParser.parse(reply, for: request) { responder, received, declared in
                 trace("ECU \(responder.hexIdentifier) delivered \(received) of \(declared) announced ISO-TP payload bytes.")

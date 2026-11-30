@@ -236,6 +236,100 @@ final class HondaModuleReadTests: XCTestCase {
         }
     }
 
+    func testGroupedPCMReadRequiresBothDIDsAndReturnsOnlyTheKnockBody() throws {
+        let request = DiagnosticRequest.hondaPCMKnockAndIdentification
+        XCTAssertEqual(ASCIIPromptFramer.encode(request), Array("2226622600\r".utf8))
+
+        let rows = frames(for: groupedPayload, responder: "18DAF111")
+        XCTAssertEqual(rows.count, 10)
+        XCTAssertEqual(rows[8], "18DAF111 28 34 35 26 00 40 10 20")
+        let reply = (["2226622600"] + rows + [">"]).joined(separator: "\r")
+        let response = try XCTUnwrap(ELMResponseParser.parse(reply, for: request).first)
+        XCTAssertEqual(response.responder.hexIdentifier, "18DAF111")
+        XCTAssertEqual(response.payload, groupedPayload)
+        XCTAssertEqual(response.payload.count, 69)
+        XCTAssertEqual(response.outcome, .manufacturerData(groupedKnockBody))
+        XCTAssertEqual(ELMResponseParser.pcmGroupedKnockRecord(reply: reply),
+                       HondaPCMGroupedKnockRecord(body: groupedKnockBody, isCompleteTransfer: true))
+    }
+
+    func testGroupedPCMReadCanRecoverKnockFromFrame28WithPriorConfirmedIdentification() {
+        let request = DiagnosticRequest.hondaPCMKnockAndIdentification
+        let pcm = CANResponder(identifier: 0x18DAF111, width: .extended29Bit)
+        let rows = frames(for: groupedPayload, responder: pcm.hexIdentifier)
+        let reply = rows.dropLast().joined(separator: "\r") + "\r>"
+        let endingOnFrame27 = rows.prefix(8).joined(separator: "\r") + "\r>"
+        let prior = groupedIdentificationReply()
+
+        XCTAssertEqual(ELMResponseParser.pcmGroupedKnockRecord(reply: reply, identificationReply: prior),
+                       HondaPCMGroupedKnockRecord(body: groupedKnockBody, isCompleteTransfer: false))
+        XCTAssertNil(ELMResponseParser.pcmGroupedKnockRecord(reply: reply))
+        XCTAssertNil(ELMResponseParser.pcmGroupedKnockRecord(reply: reply, identificationReply: "NO DATA"))
+        XCTAssertNil(ELMResponseParser.pcmGroupedKnockRecord(reply: endingOnFrame27, identificationReply: prior))
+
+        XCTAssertThrowsError(try ELMResponseParser.parse(reply, for: request) { _, received, declared in
+            XCTAssertEqual(received, 62)
+            XCTAssertEqual(declared, 69)
+        }) {
+            XCTAssertEqual($0 as? ELMResponseError, .incompleteTransport(responder: pcm))
+        }
+    }
+
+    func testGroupedPCMReadRejectsWrongLengthDIDIdentityAndResponder() {
+        let request = DiagnosticRequest.hondaPCMKnockAndIdentification
+        let pcm = CANResponder(identifier: 0x18DAF111, width: .extended29Bit)
+        let other = CANResponder(identifier: 0x18DAF11D, width: .extended29Bit)
+        var unexpectedDID = groupedPayload
+        unexpectedDID[58] = 0x01
+        var unexpectedIdentity = groupedPayload
+        unexpectedIdentity[63] = 0x02
+        let cases: [([UInt8], CANResponder, ELMResponseError)] = [
+            (Array(groupedPayload.dropLast()), pcm, .invalidManufacturerData(responder: pcm)),
+            (unexpectedDID, pcm, .unexpectedResponse(responder: pcm)),
+            (unexpectedIdentity, pcm, .unexpectedResponse(responder: pcm)),
+            (groupedPayload, other, .unexpectedResponder(expected: "18DAF111", received: other))
+        ]
+        for (payload, responder, expected) in cases {
+            let reply = frames(for: payload, responder: responder.hexIdentifier).joined(separator: "\r")
+            XCTAssertThrowsError(try ELMResponseParser.parse(reply, for: request)) {
+                XCTAssertEqual($0 as? ELMResponseError, expected)
+            }
+            XCTAssertNil(ELMResponseParser.pcmGroupedKnockRecord(reply: reply))
+            XCTAssertNil(ELMResponseParser.pcmGroupedKnockRecord(reply: reply, identificationReply: groupedIdentificationReply()))
+        }
+
+        var unexpectedPrefix = groupedPayload
+        unexpectedPrefix[61] = 0x21
+        let mismatched = frames(for: unexpectedPrefix, responder: pcm.hexIdentifier).dropLast().joined(separator: "\r")
+        XCTAssertNil(ELMResponseParser.pcmGroupedKnockRecord(reply: mismatched, identificationReply: groupedIdentificationReply()))
+
+        var wrongPriorIdentity = groupedIdentityBody
+        wrongPriorIdentity[4] = 0x02
+        let wrongPrior = frames(for: [0x62, 0x26, 0x00] + wrongPriorIdentity, responder: pcm.hexIdentifier)
+            .joined(separator: "\r")
+        let partial = frames(for: groupedPayload, responder: pcm.hexIdentifier).dropLast().joined(separator: "\r")
+        XCTAssertNil(ELMResponseParser.pcmGroupedKnockRecord(reply: partial, identificationReply: wrongPrior))
+    }
+
+    func testGroupedPCMReadPreservesNegativeResponse() throws {
+        let reply = "18DAF111 03 7F 22 13\r>"
+        let answers = try ELMResponseParser.parse(reply, for: .hondaPCMKnockAndIdentification)
+        XCTAssertEqual(answers.first?.outcome, .negativeResponse(code: 0x13))
+        XCTAssertNil(ELMResponseParser.pcmGroupedKnockRecord(reply: reply))
+    }
+
+    private let groupedIdentityBody: [UInt8] = [0x40, 0x10, 0x20, 0x00, 0x01, 0xA5, 0xA6, 0xA7, 0xA8, 0xA9]
+
+    private var groupedKnockBody: [UInt8] { (0..<54).map { UInt8($0) } }
+
+    private var groupedPayload: [UInt8] {
+        [0x62, 0x26, 0x62] + groupedKnockBody + [0x26, 0x00] + groupedIdentityBody
+    }
+
+    private func groupedIdentificationReply() -> String {
+        frames(for: [0x62, 0x26, 0x00] + groupedIdentityBody, responder: "18DAF111").joined(separator: "\r")
+    }
+
     private func frames(for payload: [UInt8], responder: String) -> [String] {
         let first = [UInt8(0x10), UInt8(payload.count)] + payload.prefix(6)
         let remaining = stride(from: 6, to: payload.count, by: 7).enumerated().map { sequence, start in

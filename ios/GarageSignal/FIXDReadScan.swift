@@ -374,7 +374,7 @@ enum FIXDReadScan {
                 if let answer, case .manufacturerData = answer.outcome {
                     complete = true
                 } else {
-                    complete = false
+                    complete = reply.recoveredGroupedKnock
                 }
                 return .pcmKnockEvidence(complete: complete, additionalReads: additionalReads)
             }
