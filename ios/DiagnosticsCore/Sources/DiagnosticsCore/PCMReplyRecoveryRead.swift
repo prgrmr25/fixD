@@ -1,23 +1,20 @@
 /// Fixed adapter command variants for recovering one directed PCM diagnostic reply.
 public enum PCMReplyRecoveryRead: CaseIterable, Equatable, Sendable {
-    case countedKnock
     case rawIdentification
     case rawKnock
 
     public var request: DiagnosticRequest {
         switch self {
-        case .countedKnock, .rawKnock: return .hondaModuleRead(.pcmKnock)
         case .rawIdentification: return .hondaModuleRead(.pcmIdentification)
+        case .rawKnock: return .hondaModuleRead(.pcmKnock)
         }
     }
 
+    /// The leading byte is the ISO-TP payload length. Padding fills the eight-byte CAN data field.
     public var command: String {
         switch self {
-        // The trailing digit is the adapter's response limit, not a CAN payload byte.
-        case .countedKnock: return "2226629"
-        // In CAF0 the leading byte is the ISO-TP single-frame payload length.
-        case .rawIdentification: return "03222600"
-        case .rawKnock: return "03222662"
+        case .rawIdentification: return "0322260000000000"
+        case .rawKnock: return "0322266200000000"
         }
     }
 

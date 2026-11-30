@@ -512,41 +512,31 @@ final class FIXDLiveSession {
     }
 
     private func recoverKnockReply(trace: (String) -> Void) async throws -> String? {
-        let counted = PCMReplyRecoveryRead.countedKnock
-        trace("Retrying the same PCM read with FIXD's nine-frame response count.")
-        let countedReply = try await readModuleRecord(
-            counted.request, label: "Nine-frame Honda retry", trace: trace, recoveryRead: counted
-        )
-        if Self.completeKnockReply(countedReply) {
-            trace("The nine-frame retry returned a complete 2662 record, including frame 28.")
-            return countedReply
-        }
-
-        trace("The nine-frame retry did not return a complete 2662 record.")
         guard try await selectModuleSetting("ATCFC1", optional: true, trace: trace),
               try await selectModuleSetting("ATCAF0", optional: true, trace: trace) else {
             trace("The adapter declined the raw CAN comparison settings.")
             return nil
         }
 
+        trace("Testing raw CAN with all eight request bytes supplied, including the zero padding.")
         let identity = PCMReplyRecoveryRead.rawIdentification
         let identityReply = try await readModuleRecord(
-            identity.request, label: "Raw CAN PCM identification", trace: trace, recoveryRead: identity
+            identity.request, label: "Padded raw CAN PCM identification", trace: trace, recoveryRead: identity
         )
         guard ELMResponseParser.matchesMDXOilWarningPCM(identificationReply: identityReply) else {
-            trace("Raw CAN did not reproduce the expected PCM identification. The raw 2662 retry was skipped.")
+            trace("The padded raw CAN request did not reproduce the expected PCM identification. The raw 2662 retry was skipped.")
             return nil
         }
 
         let raw = PCMReplyRecoveryRead.rawKnock
         let rawReply = try await readModuleRecord(
-            raw.request, label: "Raw CAN Honda retry", trace: trace, recoveryRead: raw
+            raw.request, label: "Padded raw CAN Honda retry", trace: trace, recoveryRead: raw
         )
         guard Self.completeKnockReply(rawReply) else {
-            trace("The raw CAN retry did not return a complete record. The initial incomplete reply was retained.")
+            trace("The padded raw CAN retry did not return a complete record. The initial incomplete reply was retained.")
             return nil
         }
-        trace("The raw CAN retry returned a complete 2662 record, including frame 28.")
+        trace("The padded raw CAN retry returned a complete 2662 record, including frame 28.")
         return rawReply
     }
 
