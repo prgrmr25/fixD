@@ -14,6 +14,7 @@ struct GarageSignalApp: App {
     @StateObject private var telemetry = DemoTelemetry()
     @StateObject private var logs = DriveLogStore()
     @StateObject private var bridge = BluetoothBridge(adapterPreferences: .standard)
+    @StateObject private var remoteTests = RemoteTestSession()
     @State private var selectedTab: AppTab = .dashboard
     @State private var diagnosticsPath: [DiagnosticRoute] = []
 
@@ -60,7 +61,7 @@ struct GarageSignalApp: App {
                             case .serviceFunctions:
                                 ServiceFunctionsView()
                             case .remoteTest:
-                                RemoteTestView(bridge: bridge)
+                                RemoteTestView(bridge: bridge, testSession: remoteTests)
                             }
                         }
                 }
@@ -86,7 +87,8 @@ struct GarageSignalApp: App {
                     }
                 }
             }
-            .onChange(of: scenePhase) { _, phase in
+            .onChange(of: scenePhase, initial: true) { _, phase in
+                remoteTests.sceneChanged(isActive: phase == .active, bridge: bridge)
                 if phase == .background {
                     bridge.prepareForBackground()
                     logs.stop()

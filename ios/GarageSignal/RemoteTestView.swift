@@ -1,4 +1,5 @@
 import Foundation
+import Security
 import SwiftUI
 
 enum RemoteDiagnosticTest: String, Codable {
@@ -26,7 +27,7 @@ struct RemoteDiagnosticResult: Codable {
 struct RemoteTestView: View {
     @Environment(\.scenePhase) private var scenePhase
     @ObservedObject var bridge: BluetoothBridge
-    @StateObject private var testSession = RemoteTestSession()
+    @ObservedObject var testSession: RemoteTestSession
     @State private var serverURL = ""
     @State private var phoneToken = ""
 
@@ -37,22 +38,27 @@ struct RemoteTestView: View {
                     Text("Run read-only diagnostics and send the results to your test server.")
                         .font(.subheadline)
                         .foregroundStyle(GarageTheme.mutedText)
-                    Text("Connect FIXD and park before testing. Leaving this screen ends the remote session. A test already started can finish on this iPhone.")
+                    Text("Connect FIXD and park before testing. Remote tests can run while Garage Signal is in the foreground. Your session stays signed in when you switch apps.")
                         .font(.subheadline)
                         .foregroundStyle(GarageTheme.mutedText)
 
                     VStack(alignment: .leading, spacing: 6) {
                         Text("Server URL")
                             .font(.subheadline.weight(.semibold))
-                        TextField("https://", text: $serverURL)
-                            .keyboardType(.URL)
-                            .textContentType(.URL)
-                            .textInputAutocapitalization(.never)
-                            .autocorrectionDisabled()
-                            .textFieldStyle(.roundedBorder)
-                            .accessibilityLabel("Server URL")
+                        if let connectedServer = testSession.connectedServer {
+                            Text(connectedServer)
+                                .font(.subheadline)
+                                .textSelection(.enabled)
+                        } else {
+                            TextField("https://", text: $serverURL)
+                                .keyboardType(.URL)
+                                .textContentType(.URL)
+                                .textInputAutocapitalization(.never)
+                                .autocorrectionDisabled()
+                                .textFieldStyle(.roundedBorder)
+                                .accessibilityLabel("Server URL")
+                        }
                     }
-                    .disabled(testSession.isRunning)
 
                     if !testSession.isRunning {
                         VStack(alignment: .leading, spacing: 6) {
@@ -100,43 +106,105 @@ struct RemoteTestView: View {
             }
         }
         .navigationTitle("Remote Tests")
-        .onDisappear {
-            stopTesting()
-        }
-        .onChange(of: scenePhase) { _, phase in
-            if phase != .active { stopTesting() }
-        }
+    }
+}
+
+private struct RemoteTestCredentials: Codable {
+    let serverURL: String
+    let phoneToken: String
+    var expiresAt: Date
+
+    private static var keychainQuery: [String: Any] {
+        [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: "com.ayub.garagesignalobd.remote-test",
+            kSecAttrAccount as String: "active-session",
+        ]
     }
 
-    private func stopTesting() {
-        phoneToken.removeAll()
-        testSession.stop()
+    static func load() -> Self? {
+        var query = keychainQuery
+        query[kSecReturnData as String] = true
+        query[kSecMatchLimit as String] = kSecMatchLimitOne
+        var value: CFTypeRef?
+        guard SecItemCopyMatching(query as CFDictionary, &value) == errSecSuccess,
+              let data = value as? Data else { return nil }
+        return try? JSONDecoder().decode(Self.self, from: data)
+    }
+
+    func save() -> Bool {
+        guard let data = try? JSONEncoder().encode(self) else { return false }
+        let attributes = [kSecValueData as String: data]
+        let update = SecItemUpdate(Self.keychainQuery as CFDictionary, attributes as CFDictionary)
+        if update == errSecSuccess { return true }
+        guard update == errSecItemNotFound else { return false }
+        var item = Self.keychainQuery
+        item[kSecValueData as String] = data
+        item[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
+        return SecItemAdd(item as CFDictionary, nil) == errSecSuccess
+    }
+
+    static func clear() {
+        SecItemDelete(keychainQuery as CFDictionary)
     }
 }
 
 @MainActor
-private final class RemoteTestSession: ObservableObject {
+final class RemoteTestSession: ObservableObject {
     @Published private(set) var status = "Session off"
     @Published private(set) var isRunning = false
+    @Published private(set) var connectedServer: String?
     private var sessionID: UUID?
     private var worker: Task<Void, Never>?
     private var activeRelay: RemoteTestRelay?
+    private var credentials: RemoteTestCredentials?
+    private var isForeground = false
+    private var foregroundEpoch = 0
+    private var foregroundWaiter: CheckedContinuation<Void, Never>?
+
+    func sceneChanged(isActive: Bool, bridge: BluetoothBridge) {
+        if isForeground != isActive {
+            isForeground = isActive
+            foregroundEpoch += 1
+        }
+        guard isActive else {
+            if isRunning { status = "Remote tests paused until you return to Garage Signal." }
+            return
+        }
+
+        if let credentials {
+            guard credentials.expiresAt > .now else {
+                finish("Session expired. Start a new session to resume.")
+                return
+            }
+            resumeForegroundWaiter()
+        } else if let saved = RemoteTestCredentials.load() {
+            guard saved.expiresAt > .now,
+                  let relay = RemoteTestRelay(serverURL: saved.serverURL, phoneToken: saved.phoneToken) else {
+                finish("Session expired. Start a new session to resume.")
+                return
+            }
+            begin(relay: relay, credentials: saved, bridge: bridge)
+        }
+    }
 
     func start(serverURL: String, phoneToken: String, bridge: BluetoothBridge) -> Bool {
-        guard !isRunning, bridge.canStartLiveScan else { return false }
-        guard let relay = RemoteTestRelay(serverURL: serverURL, phoneToken: phoneToken) else {
+        guard isForeground, !isRunning, bridge.canStartLiveScan else { return false }
+        let saved = RemoteTestCredentials(
+            serverURL: serverURL.trimmingCharacters(in: .whitespacesAndNewlines),
+            phoneToken: phoneToken.trimmingCharacters(in: .whitespacesAndNewlines),
+            expiresAt: .now.addingTimeInterval(45 * 60)
+        )
+        guard let relay = RemoteTestRelay(serverURL: saved.serverURL, phoneToken: saved.phoneToken) else {
             status = "Enter an HTTPS server URL and a valid phone token."
             return false
         }
-        let id = UUID()
-        sessionID = id
-        activeRelay = relay
-        isRunning = true
-        status = "Connecting to test server..."
-        worker = Task { [weak self] in
-            guard let self else { return }
-            await self.run(relay: relay, bridge: bridge, sessionID: id)
+        guard saved.save() else {
+            relay.close()
+            status = "This iPhone couldn’t save the remote session."
+            return false
         }
+        begin(relay: relay, credentials: saved, bridge: bridge)
         return true
     }
 
@@ -145,17 +213,48 @@ private final class RemoteTestSession: ObservableObject {
         finish("Session stopped", revoke: true)
     }
 
+    private func begin(relay: RemoteTestRelay, credentials: RemoteTestCredentials, bridge: BluetoothBridge) {
+        let id = UUID()
+        sessionID = id
+        activeRelay = relay
+        self.credentials = credentials
+        connectedServer = credentials.serverURL
+        isRunning = true
+        status = "Connecting to test server..."
+        worker = Task { [weak self] in
+            guard let self else { return }
+            await self.run(relay: relay, bridge: bridge, sessionID: id)
+        }
+    }
+
     private func finish(_ message: String, revoke: Bool = false) {
         let relay = activeRelay
         sessionID = nil
         worker?.cancel()
         worker = nil
         activeRelay = nil
+        credentials = nil
+        connectedServer = nil
         isRunning = false
         status = message
+        RemoteTestCredentials.clear()
+        resumeForegroundWaiter()
         if revoke, let relay {
             Task { await relay.revoke() }
         }
+    }
+
+    private func resumeForegroundWaiter() {
+        let waiter = foregroundWaiter
+        foregroundWaiter = nil
+        waiter?.resume()
+    }
+
+    private func updateExpiry(_ expiresAt: Date?) {
+        guard let expiresAt, var credentials, expiresAt < credentials.expiresAt else { return }
+        credentials.expiresAt = expiresAt
+        self.credentials = credentials
+        _ = credentials.save()
     }
 
     private func run(relay: RemoteTestRelay, bridge: BluetoothBridge, sessionID id: UUID) async {
@@ -163,21 +262,37 @@ private final class RemoteTestSession: ObservableObject {
         var attemptedJobs: Set<String> = []
         var pendingResult: RemoteTestRelay.ResultRequest?
         var failedDeliveries = 0
+
         while sessionID == id && !Task.isCancelled {
+            if !isForeground {
+                await withCheckedContinuation { foregroundWaiter = $0 }
+                continue
+            }
+            guard let expiresAt = credentials?.expiresAt, expiresAt > .now else {
+                finish("Session expired. Start a new session to resume.")
+                return
+            }
+
             do {
                 if let result = pendingResult {
                     try await relay.send(result)
                     try Task.checkCancellation()
                     pendingResult = nil
                     failedDeliveries = 0
-                    status = "Result sent. Waiting for a test."
+                    if isForeground { status = "Result sent. Waiting for a test." }
                 } else {
                     let ready = bridge.canStartLiveScan
-                    let job = try await relay.poll(ready: ready)
+                    let epoch = foregroundEpoch
+                    let response = try await relay.poll(ready: ready)
                     try Task.checkCancellation()
-                    if let job {
+                    updateExpiry(response.expiresAt)
+                    if let job = response.job {
                         guard ready, attemptedJobs.insert(job.id).inserted else {
                             throw RemoteTestRelay.Failure.invalidResponse
+                        }
+                        guard isForeground, epoch == foregroundEpoch else {
+                            pendingResult = .init(id: job.id, outcome: "cancelled", report: nil)
+                            continue
                         }
                         status = "Running \(job.test.title)..."
                         let result = await bridge.runRemoteTest(job.test)
@@ -185,26 +300,31 @@ private final class RemoteTestSession: ObservableObject {
                         pendingResult = .init(id: job.id, outcome: result.outcome, report: result.report)
                         continue
                     }
-                    status = ready ? "Waiting for a test." : "Waiting for FIXD."
+                    if isForeground { status = ready ? "Waiting for a test." : "Waiting for FIXD." }
                 }
                 try await Task.sleep(for: .seconds(2))
             } catch is CancellationError {
                 return
-            } catch let error as RemoteTestRelay.Failure where error != .temporary {
-                if sessionID == id {
-                    finish(error.message, revoke: error == .invalidResponse)
-                }
+            } catch RemoteTestRelay.Failure.expired {
+                if sessionID == id { finish(RemoteTestRelay.Failure.expired.message) }
                 return
+            } catch RemoteTestRelay.Failure.rejectedResult {
+                pendingResult = nil
+                failedDeliveries = 0
+                if isForeground { status = "The server stopped accepting that result. Waiting for a test." }
             } catch {
                 guard sessionID == id, !Task.isCancelled else { return }
+                if !isForeground { continue }
                 if pendingResult != nil {
                     failedDeliveries += 1
                     if failedDeliveries >= 3 {
-                        finish("Result delivery failed. Start a new session to resume.", revoke: true)
-                        return
+                        pendingResult = nil
+                        failedDeliveries = 0
+                        status = "Result delivery failed. The session is still signed in."
                     }
+                } else {
+                    status = "Connection interrupted. Retrying..."
                 }
-                status = "Connection interrupted. Retrying..."
                 do {
                     try await Task.sleep(for: .seconds(4))
                 } catch {
@@ -219,12 +339,14 @@ private struct RemoteTestRelay {
     enum Failure: Error, Equatable {
         case expired
         case invalidResponse
+        case rejectedResult
         case temporary
 
         var message: String {
             switch self {
             case .expired: return "Session expired or access was revoked."
             case .invalidResponse: return "The test server returned an unexpected response."
+            case .rejectedResult: return "The server stopped accepting that result."
             case .temporary: return "The test server is temporarily unavailable."
             }
         }
@@ -241,8 +363,20 @@ private struct RemoteTestRelay {
         let ready: Bool
     }
 
-    private struct PollResponse: Decodable {
+    struct PollResponse: Decodable {
         let job: Job?
+        private let expiry: String?
+
+        var expiresAt: Date? {
+            guard let expiry else { return nil }
+            return (try? Date.ISO8601FormatStyle(includingFractionalSeconds: true).parse(expiry))
+                ?? (try? Date.ISO8601FormatStyle().parse(expiry))
+        }
+
+        private enum CodingKeys: String, CodingKey {
+            case job
+            case expiry = "expiresAt"
+        }
     }
 
     struct ResultRequest: Encodable {
@@ -308,18 +442,18 @@ private struct RemoteTestRelay {
         }
     }
 
-    func poll(ready: Bool) async throws -> Job? {
+    func poll(ready: Bool) async throws -> PollResponse {
         let data = try await post(PollRequest(ready: ready), url: pollURL, using: session)
         guard data.count <= 8_192,
               let response = try? JSONDecoder().decode(PollResponse.self, from: data),
               response.job.map({ UUID(uuidString: $0.id)?.uuidString.lowercased() == $0.id }) ?? true else {
             throw Failure.invalidResponse
         }
-        return response.job
+        return response
     }
 
     func send(_ result: ResultRequest) async throws {
-        _ = try await post(result, url: resultURL, using: session)
+        _ = try await post(result, url: resultURL, using: session, acceptingResult: true)
     }
 
     func revoke() async {
@@ -333,7 +467,12 @@ private struct RemoteTestRelay {
         session.invalidateAndCancel()
     }
 
-    private func post<Request: Encodable>(_ body: Request, url: URL, using connection: URLSession) async throws -> Data {
+    private func post<Request: Encodable>(
+        _ body: Request,
+        url: URL,
+        using connection: URLSession,
+        acceptingResult: Bool = false
+    ) async throws -> Data {
         var request = URLRequest(url: url)
         request.httpMethod = "POST"
         request.setValue("Bearer " + token, forHTTPHeaderField: "Authorization")
@@ -347,6 +486,7 @@ private struct RemoteTestRelay {
         switch http.statusCode {
         case 200...299: return data
         case 401, 403, 410: throw Failure.expired
+        case 409 where acceptingResult: throw Failure.rejectedResult
         case 408, 425, 429, 500...599: throw Failure.temporary
         default: throw Failure.invalidResponse
         }

@@ -180,11 +180,11 @@ export async function startRelay({
     function poll(ready) {
         lastPoll = now();
         phoneReady = ready;
-        if (!ready || active?.status !== 'pending') return { job: null };
+        if (!ready || active?.status !== 'pending') return { expiresAt, job: null };
         active.status = 'running';
         active.deadline = now() + runningMs;
         phoneReady = false;
-        return { job: { id: active.id, test: active.test } };
+        return { expiresAt, job: { id: active.id, test: active.test } };
     }
 
     function storeResult(body) {

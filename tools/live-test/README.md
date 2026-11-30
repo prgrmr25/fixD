@@ -23,7 +23,7 @@ In a separate terminal, set $liveTestState to the same path. Run pair only when 
 
 The run command accepts snapshot, pcm, transmission, or misfire. It requires a ready phone poll within the last 12 seconds. A pending job expires after 20 seconds. A dispatched job has three minutes to report a result. Pass a job ID to result to read an earlier job in the same session.
 
-The phone listener accepts POST /v1/poll, POST /v1/result, and POST /v1/stop. All take JSON with a phone bearer token. Poll with {"ready":true} to receive one job or {"job":null}. Post results with an id, an outcome of success, failure, or cancelled, and an optional report string up to 64 KiB. An identical result can be retried while the job is retained. Post {} to stop. The operator bearer token is separate and has its own listener.
+The phone listener accepts POST /v1/poll, POST /v1/result, and POST /v1/stop. All take JSON with a phone bearer token. Poll with {"ready":true} to receive one job or a null job. Each successful poll includes the session expiry in expiresAt. Post results with an id, an outcome of success, failure, or cancelled, and an optional report string up to 64 KiB. An identical result can be retried while the job is retained. Post {} to stop. The operator bearer token is separate and has its own listener.
 
 The relay holds reports in memory for the active session. Both listeners stop after 45 minutes, on stop, or when the foreground process is interrupted. The CLI removes the private state file on normal shutdown. If the process is killed abruptly, discard its stale state file before starting again.
 

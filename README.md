@@ -24,9 +24,11 @@ DiagnosticsCore decodes complete SAE J1979 service 01 payloads. Replay tests exe
 
 ## Remote diagnostics
 
-**Diagnostics → Remote Tests** opens a foreground test session. Enter the relay's HTTPS URL and its phone token, connect FIXD, park, and start the session. The operator can request a vehicle snapshot, extended PCM scan, transmission scan, or misfire monitor one at a time. Scan reports go to the session relay until it expires or is stopped. The Windows operator commands and setup are in the [live test relay guide](tools/live-test/README.md).
+Open **Diagnostics → Remote Tests**, enter the relay's HTTPS URL and phone token, connect FIXD, and start the session while parked. The operator can request a vehicle snapshot, extended PCM scan, transmission scan, or misfire monitor one at a time. Scan reports go to the session relay. The Windows operator commands and setup are in the [live test relay guide](tools/live-test/README.md).
 
-Garage Signal declares iOS Bluetooth central background mode and remembers a previously verified FIXD on this device. iOS can keep the connection active, restore it, or attempt to reconnect after a link loss. **Disconnect** forgets the adapter. Background radio and processing time are controlled by iOS. Remote test polling requires the session screen to stay in the foreground.
+The session stays paired when navigating in Garage Signal or switching apps. Remote tests can start from any screen while Garage Signal is active. Polling pauses when the app is inactive and resumes automatically with the same credentials when it becomes active. The phone keeps credentials in the iOS Keychain until the session expires or you select **Stop Remote Tests**.
+
+Garage Signal declares iOS Bluetooth central background mode and remembers a previously verified FIXD on this device. iOS can keep the connection active, restore it, or attempt to reconnect after a link loss. **Disconnect** forgets the adapter. Background radio and processing time are controlled by iOS.
 
 ## Build
 

@@ -36,7 +36,12 @@ test('requires independent tokens and keeps phone and operator scopes separate',
     assert.equal((await phone(relay, '/v1/jobs', { test: 'snapshot' })).status, 404);
     assert.equal((await phone(relay, '/v1/result')).status, 404);
     assert.equal((await operator(relay, '/v1/poll', { ready: true })).status, 404);
-    assert.equal((await operator(relay, '/v1/status')).status, 200);
+    const status = await operator(relay, '/v1/status');
+    assert.equal(status.status, 200);
+    assert.equal(new Date(status.data.expiresAt).toISOString(), status.data.expiresAt);
+    const poll = await phone(relay, '/v1/poll', { ready: false });
+    assert.equal(poll.status, 200);
+    assert.deepEqual(poll.data, { expiresAt: status.data.expiresAt, job: null });
 });
 
 test('delivers only one ready job and stores a redacted idempotent result', async t => {
@@ -55,9 +60,11 @@ test('delivers only one ready job and stores a redacted idempotent result', asyn
 
     const result = { id: job.id, outcome: 'success', report: 'Example ' + relay.phoneToken + ' ' + relay.operatorToken };
     assert.equal((await phone(relay, '/v1/result', result)).status, 409);
-    assert.deepEqual((await phone(relay, '/v1/poll', { ready: false })).data, { job: null });
-    assert.deepEqual((await phone(relay, '/v1/poll', { ready: true })).data, { job: { id: job.id, test: 'pcm' } });
-    assert.deepEqual((await phone(relay, '/v1/poll', { ready: true })).data, { job: null });
+    assert.deepEqual((await phone(relay, '/v1/poll', { ready: false })).data, { expiresAt: relay.expiresAt, job: null });
+    assert.deepEqual((await phone(relay, '/v1/poll', { ready: true })).data, {
+        expiresAt: relay.expiresAt, job: { id: job.id, test: 'pcm' }
+    });
+    assert.deepEqual((await phone(relay, '/v1/poll', { ready: true })).data, { expiresAt: relay.expiresAt, job: null });
     assert.equal((await phone(relay, '/v1/result', { ...result, id: randomUUID() })).status, 409);
     assert.deepEqual(await phone(relay, '/v1/result', result), { status: 200, data: { accepted: true } });
     assert.deepEqual(await phone(relay, '/v1/result', result), { status: 200, data: { accepted: true } });
@@ -81,7 +88,7 @@ test('rejects stale readiness, expired jobs, and oversized or malformed requests
     await phone(relay, '/v1/poll', { ready: true });
     const pending = (await operator(relay, '/v1/jobs', { test: 'transmission' })).data.job;
     time += 5_000;
-    assert.deepEqual((await phone(relay, '/v1/poll', { ready: true })).data, { job: null });
+    assert.deepEqual((await phone(relay, '/v1/poll', { ready: true })).data, { expiresAt: relay.expiresAt, job: null });
     assert.equal((await operator(relay, '/v1/result?id=' + pending.id)).data.result.status, 'expired');
 
     assert.equal((await phone(relay, '/v1/poll', { ready: 'yes' })).status, 400);
