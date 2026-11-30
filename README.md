@@ -20,6 +20,8 @@ Scan module in Engine and PCM collects oil warning and knock readings from the P
 
 Collect extended knock data adds PCM knock circuit and cylinder retard test reads (2665 and 2694). Share Module Scan shows raw bytes by offset, missing fields, and Honda reference labels for these records and 2662. The automatic transmission data tests also report raw selector, pressure-switch, and solenoid fields in 2201, 2220, 2221, and the candidate 2240 lockup record. Live rear differential data still requires a verified SH-AWD diagnostic session.
 
+If the extended PCM read delivers 55 of the 57 announced bytes, the app can compare the reply with the adapter's default CAN receive filter. It first checks whether PCM identification still works with that filter. It logs both 2662 replies, including how many bytes arrived, and requires a complete response from the expected PCM to report recovery.
+
 DiagnosticsCore decodes complete SAE J1979 service 01 payloads. Replay tests exercise RPM, vehicle speed, coolant, paged capabilities, oil temperature, module voltage, ignition advance, and both banks of fuel trims.
 
 ## Remote diagnostics

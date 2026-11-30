@@ -94,6 +94,23 @@ final class HondaModuleReadTests: XCTestCase {
         }
     }
 
+    func testPCMKnockTailMustComeFromTheExpectedResponder() throws {
+        let request = DiagnosticRequest.hondaModuleRead(.pcmKnock)
+        let expectedResponder = "18DAF111"
+        let body = (0..<52).map { UInt8($0) } + [0xA1, 0xB2]
+        let payload: [UInt8] = [0x62, 0x26, 0x62] + body
+        let prefix = frames(for: payload, responder: expectedResponder).dropLast().joined(separator: "\r")
+
+        let wrongResponder = CANResponder(identifier: 0x18DAF11D, width: .extended29Bit)
+        XCTAssertThrowsError(try ELMResponseParser.parse(prefix + "\r18DAF11D28A1B2\r>", for: request)) {
+            XCTAssertEqual($0 as? ELMResponseError, .unexpectedResponder(expected: expectedResponder, received: wrongResponder))
+        }
+
+        let responses = try ELMResponseParser.parse(prefix + "\r18DAF11128A1B2\r>", for: request)
+        XCTAssertEqual(responses.first?.payload, payload)
+        XCTAssertEqual(responses.first?.outcome, .manufacturerData(body))
+    }
+
     func testIncompleteSameLengthControlCannotMaterializeARecord() {
         let request = DiagnosticRequest.hondaModuleRead(.pcmSameLengthControl)
         let pcm = CANResponder(identifier: 0x18DAF111, width: .extended29Bit)

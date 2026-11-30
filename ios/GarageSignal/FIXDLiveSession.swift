@@ -305,7 +305,9 @@ final class FIXDLiveSession {
             }
 
             // Observe the standard control before narrowing the receive filter.
-            try await selectModuleSetting("ATCRA" + probe.responseCANID, optional: true, trace: trace)
+            let exactReceiveFilterAccepted = try await selectModuleSetting(
+                "ATCRA" + probe.responseCANID, optional: true, trace: trace
+            )
             try await configureModuleReceiveWindow(trace: trace)
 
             let collectsKnockEvidence = check == .knockEvidence && probe == .powertrain
@@ -339,6 +341,13 @@ final class FIXDLiveSession {
                     trace: trace,
                     includeFieldNotes: true
                 )
+                if ELMResponseParser.hondaReadBodyPrefix(reply: reply, for: .pcmKnock)?.count == 52 {
+                    if exactReceiveFilterAccepted, matchesOilWarningPCM {
+                        reply = try await compareDefaultPCMReceiveFilter(trace: trace) ?? reply
+                    } else {
+                        trace("A receive-filter comparison requires an acknowledged exact filter and a matching PCM identification.")
+                    }
+                }
             }
             var pcmReadings: HondaPCMReadingsSnapshot?
             if capturesPCMReadings {
@@ -430,6 +439,36 @@ final class FIXDLiveSession {
             trace("Standard responders after restore: " + responders.joined(separator: ", "))
         }
         return responders
+    }
+
+    /// Changes only the adapter's CAN receive filter for one directed PCM comparison.
+    private func compareDefaultPCMReceiveFilter(trace: (String) -> Void) async throws -> String? {
+        trace("Exact-filter comparison baseline: 55 of 57 PCM payload bytes through frame 27.")
+        guard try await selectModuleSetting("ATCRA", optional: true, trace: trace) else {
+            trace("FIXD declined the default CAN receive filter. The original PCM reply was retained.")
+            return nil
+        }
+
+        let identification = try await readModuleRecord(
+            .hondaModuleRead(.pcmIdentification), label: "Default-filter PCM identification", trace: trace
+        )
+        guard ELMResponseParser.matchesMDXOilWarningPCM(identificationReply: identification) else {
+            trace("Default-filter 2600 did not confirm the same PCM. The 2662 retry was skipped.")
+            return nil
+        }
+
+        let read = HondaModuleRead.pcmKnock
+        let request = DiagnosticRequest.hondaModuleRead(read)
+        let retry = try await readModuleRecord(request, label: "Default-filter PCM retry", trace: trace)
+        if let note = HondaModuleDataReport.note(for: read, reply: retry) { trace(note) }
+        guard let response = try? ELMResponseParser.parse(retry, for: request).first,
+              case .manufacturerData = response.outcome else {
+            trace("Frame 28 was not recovered in a validated default-filter reply. The exact-filter reply was retained.")
+            return nil
+        }
+
+        trace("The default-filter retry returned frame 28 and all 57 PCM payload bytes in one reply.")
+        return retry
     }
 
     private func capturePCMReadings(
