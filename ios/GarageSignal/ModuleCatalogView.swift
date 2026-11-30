@@ -382,7 +382,7 @@ private struct ModuleDetailsView: View {
                             .disabled(!bridge.canStartModuleProbe || vehicle.isMonitoring)
                             .accessibilityIdentifier("capture-extended-pcm-data")
 
-                            Text("Requests raw PCM data lists 2662, 2665, and 2694 using read-only CAN commands. If the 2662 reply ends early, the app can request 2662 and the PCM identification together when the PCM profile and receive filter match. Share Module Scan includes any raw replies.")
+                            Text("Reads PCM data lists 2662, 2665, and 2694 individually. Share Module Scan includes the received frames and identifies missing bytes.")
                                 .font(.caption)
                                 .foregroundStyle(GarageTheme.mutedText)
                         }
