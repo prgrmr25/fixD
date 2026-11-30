@@ -4,6 +4,7 @@ enum DiagnosticRoute: Hashable {
     case adapter
     case modules
     case serviceFunctions
+    case remoteTest
 }
 
 struct DiagnosticsView: View {
@@ -20,6 +21,12 @@ struct DiagnosticsView: View {
                 detail: "Explore PCM, transmission, SH-AWD and other vehicle systems.",
                 icon: "car.side",
                 route: .modules
+            )
+            diagnosticLink(
+                "Remote Tests",
+                detail: "Run read-only tests and share their reports with your test server.",
+                icon: "point.3.connected.trianglepath.dotted",
+                route: .remoteTest
             )
             diagnosticLink(
                 "Honda/Acura service functions",

@@ -310,8 +310,12 @@ private struct DiscoveryReport {
 final class BluetoothBridge: NSObject, ObservableObject {
     let vehicle = VehicleTelemetry()
     private enum Phase: Equatable {
-        case idle, startingScan, scanning, connecting, discovering, ready, disconnecting
+        case idle, startingScan, scanning, connecting, reconnecting, discovering, ready, disconnecting
     }
+
+    private static let centralRestorationID = "com.ayub.garagesignalobd.fixd"
+    private static let preferredAdapterKey = "preferredFIXDAdapter"
+    private let adapterPreferences: UserDefaults
 
     @Published private(set) var status = "Ready to scan for nearby peripherals."
     @Published fileprivate var devices: [NearbyDevice] = []
@@ -353,6 +357,43 @@ final class BluetoothBridge: NSObject, ObservableObject {
     private var scanTrace: [String] = []
     private var liveScanTask: Task<Void, Never>?
 
+    private struct RemoteScan {
+        let test: RemoteDiagnosticTest
+        var result: RemoteDiagnosticResult?
+    }
+
+    private var remoteScan: RemoteScan?
+
+    init(adapterPreferences: UserDefaults) {
+        self.adapterPreferences = adapterPreferences
+        super.init()
+        if preferredAdapter != nil {
+            prepareCentral()
+        }
+    }
+
+    private var preferredAdapter: (id: UUID, name: String)? {
+        guard let saved = adapterPreferences.dictionary(forKey: Self.preferredAdapterKey),
+              let name = saved["name"] as? String,
+              Self.isFIXDName(name),
+              let identifier = saved["identifier"] as? String,
+              let id = UUID(uuidString: identifier) else { return nil }
+        return (id, name)
+    }
+
+    private static func isFIXDName(_ name: String) -> Bool {
+        ["FIXD", "FIXD2"].contains(name.trimmingCharacters(in: .whitespacesAndNewlines).uppercased())
+    }
+
+    private func prepareCentral() {
+        guard central == nil else { return }
+        central = CBCentralManager(
+            delegate: self,
+            queue: .main,
+            options: [CBCentralManagerOptionRestoreIdentifierKey: Self.centralRestorationID]
+        )
+    }
+
     private var isLiveScanRunning: Bool { scanMode != nil }
     var canStopLiveReadings: Bool {
         scanMode == .continuous && diagnosticConnection != nil
@@ -362,7 +403,8 @@ final class BluetoothBridge: NSObject, ObservableObject {
     var isScanning: Bool { phase == .scanning }
     var isDisconnecting: Bool { phase == .disconnecting }
     var hasActiveConnection: Bool {
-        phase == .connecting || phase == .discovering || phase == .ready || phase == .disconnecting
+        phase == .connecting || phase == .reconnecting || phase == .discovering
+            || phase == .ready || phase == .disconnecting
     }
 
     var canStartLiveScan: Bool {
@@ -404,8 +446,7 @@ final class BluetoothBridge: NSObject, ObservableObject {
 
     private var candidateEndpoints: FIXDEndpoints? {
         guard let selected, selected.state == .connected,
-              let name = report?.name.trimmingCharacters(in: .whitespacesAndNewlines).uppercased(),
-              ["FIXD", "FIXD2"].contains(name) else { return nil }
+              let name = report?.name, Self.isFIXDName(name) else { return nil }
         let endpoints = (selected.services ?? []).flatMap { service in
             APKProfile.observed.compactMap { $0.liveEndpoints(in: service) }
         }
@@ -415,6 +456,35 @@ final class BluetoothBridge: NSObject, ObservableObject {
 
     func startLiveScan() {
         startScan(mode: .snapshot)
+    }
+
+    func runRemoteTest(_ test: RemoteDiagnosticTest) async -> RemoteDiagnosticResult {
+        guard !Task.isCancelled else { return .init(outcome: "cancelled", report: nil) }
+        guard canStartLiveScan, remoteScan == nil else {
+            return .init(outcome: "failure", report: "Connect FIXD and finish any current scan before running this test.")
+        }
+
+        let mode: ScanMode
+        switch test {
+        case .snapshot: mode = .snapshot
+        case .pcm: mode = .module(.powertrain, check: .knockEvidence)
+        case .transmission: mode = .module(.transmission, check: .additionalReads)
+        case .misfire: mode = .misfire
+        }
+
+        remoteScan = RemoteScan(test: test)
+        defer { remoteScan = nil }
+
+        startScan(mode: mode)
+        guard let scan = liveScanTask, scanMode == mode else {
+            return .init(outcome: "failure", report: liveScanStatus ?? "The test could not start.")
+        }
+        // Ending the remote session stops command polling and uploads. Let its
+        // current read finish through the normal adapter restoration path.
+        await scan.value
+
+        if Task.isCancelled { return .init(outcome: "cancelled", report: nil) }
+        return remoteScan?.result ?? .init(outcome: "failure", report: "The scan ended before a report was available.")
     }
 
     func startMonitoring() {
@@ -611,7 +681,7 @@ final class BluetoothBridge: NSObject, ObservableObject {
             }
 
             guard liveSession === session, !Task.isCancelled else { return }
-            finishLiveScan(message)
+            finishLiveScan(message, completed: true)
         } catch {
             guard liveSession === session, !Task.isCancelled else { return }
             if session.isInvalidated {
@@ -746,9 +816,10 @@ final class BluetoothBridge: NSObject, ObservableObject {
         moduleProbeReport[probe] = (summary + scanTrace).joined(separator: "\n")
     }
 
-    private func finishLiveScan(_ message: String) {
+    private func finishLiveScan(_ message: String, completed: Bool = false) {
         setScanStatus(message)
         saveDiagnosticReport(message)
+        finishRemoteTest(message, completed: completed)
         liveScanTask = nil
         scanMode = nil
         isStopRequested = false
@@ -759,6 +830,7 @@ final class BluetoothBridge: NSObject, ObservableObject {
         if isLiveScanRunning {
             setScanStatus("Vehicle readings stopped. " + message)
             saveDiagnosticReport(message)
+            finishRemoteTest(message, completed: false)
         } else if phase == .ready {
             liveScanStatus = "Diagnostic session closed."
         }
@@ -771,6 +843,43 @@ final class BluetoothBridge: NSObject, ObservableObject {
         diagnosticConnection = nil
         vehicle.setMonitoring(false)
         session?.invalidate()
+    }
+
+    private func finishRemoteTest(_ message: String, completed: Bool) {
+        guard let run = remoteScan, run.result == nil else { return }
+        let report: String?
+        switch run.test {
+        case .snapshot:
+            report = completed ? liveScanResult.map(Self.remoteSnapshotReport) : nil
+        case .pcm:
+            report = moduleProbeReport[.powertrain]
+        case .transmission:
+            report = moduleProbeReport[.transmission]
+        case .misfire:
+            report = misfireScanReport
+        }
+        remoteScan?.result = .init(outcome: completed ? "success" : "failure", report: report ?? message)
+    }
+
+    private static func remoteSnapshotReport(_ snapshot: FIXDScanSnapshot) -> String {
+        var report = [
+            "Read-only OBD-II snapshot",
+            "Captured \(snapshot.capturedAt.ISO8601Format())",
+            snapshot.vehicleProtocol,
+            "Responders \(snapshot.responders.joined(separator: ", "))",
+        ]
+        report += snapshot.readings.map { reading in
+            let value = reading.value.formatted(.number.precision(.fractionLength(0...3)))
+            return "ECU \(reading.ecu) · \(reading.title) · \(value) \(reading.unit)"
+        }
+        for group in snapshot.troubleCodes {
+            if let status = group.status { report.append("\(group.title) · \(status)") }
+            for ecu in group.ecus {
+                let codes = ecu.codes.isEmpty ? "None reported" : ecu.codes.joined(separator: ", ")
+                report.append("\(group.title) · ECU \(ecu.id) · \(ecu.unavailableReason ?? codes)")
+            }
+        }
+        return report.joined(separator: "\n")
     }
 
     func scan() {
@@ -786,9 +895,7 @@ final class BluetoothBridge: NSObject, ObservableObject {
             bridge.finishScan("Bluetooth did not become ready. Try scanning again.")
         }
 
-        if central == nil {
-            central = CBCentralManager(delegate: self, queue: .main)
-        }
+        prepareCentral()
         if let central {
             updateRadio(central.state)
         }
@@ -835,22 +942,21 @@ final class BluetoothBridge: NSObject, ObservableObject {
             bridge.report?.outcome = "Connection timed out."
             bridge.disconnect(because: "Connection timed out.")
         }
-        central.connect(peripheral)
+        if Self.isFIXDName(device.name) {
+            central.connect(peripheral, options: [CBConnectPeripheralOptionEnableAutoReconnect: true])
+        } else {
+            central.connect(peripheral)
+        }
     }
 
     func disconnect() {
+        adapterPreferences.removeObject(forKey: Self.preferredAdapterKey)
         disconnect(because: "Disconnected.")
     }
 
     func prepareForBackground() {
         if isStartingScan || isScanning {
             finishScan("Scan stopped.")
-        }
-        // Preserve a discovered, idle FIXD while the user switches apps or shares
-        // a completed report. Discovery and in-flight reads still stop here.
-        let isIdleFIXD = phase == .ready && vehicle.isAdapterConnected && !isLiveScanRunning
-        if hasActiveConnection && !isIdleFIXD {
-            disconnect(because: "Bluetooth closed when the app entered the background.")
         }
     }
 
@@ -867,10 +973,11 @@ final class BluetoothBridge: NSObject, ObservableObject {
         guard let peripheral = selected, !isDisconnecting else { return }
         resetLiveSession(message)
         deadline?.cancel()
-        if phase == .connecting || phase == .discovering {
+        if phase == .connecting || phase == .reconnecting || phase == .discovering {
             report?.outcome = message == "Disconnected." ? "Discovery cancelled." : message
         }
-        guard let central, central.state == .poweredOn, peripheral.state != .disconnected else {
+        let isPending = phase == .connecting || phase == .reconnecting
+        guard let central, central.state == .poweredOn, peripheral.state != .disconnected || isPending else {
             finishConnection(message)
             return
         }
@@ -879,6 +986,9 @@ final class BluetoothBridge: NSObject, ObservableObject {
         vehicle.setAdapterConnected(false)
         status = "Disconnecting…"
         central.cancelPeripheralConnection(peripheral)
+        setDeadline { bridge in
+            bridge.finishConnection(message)
+        }
     }
 
     private func finishConnection(_ message: String) {
@@ -909,6 +1019,12 @@ final class BluetoothBridge: NSObject, ObservableObject {
         let matchedAdapter = candidateEndpoints != nil
         status = matchedAdapter ? "FIXD connected." : result
         vehicle.setAdapterConnected(matchedAdapter)
+        if matchedAdapter, let selected, let name = report?.name {
+            adapterPreferences.set(
+                ["identifier": selected.identifier.uuidString, "name": name],
+                forKey: Self.preferredAdapterKey
+            )
+        }
         liveScanStatus = matchedAdapter
             ? "Ready to scan or start live readings."
             : "Live scanning needs one complete FIXD or FIXD2 Bluetooth profile."
@@ -929,7 +1045,18 @@ final class BluetoothBridge: NSObject, ObservableObject {
 
     private func updateRadio(_ state: CBManagerState) {
         if state == .poweredOn {
-            guard phase == .startingScan, let central else { return }
+            guard let central else { return }
+            if phase == .reconnecting, let selected {
+                resumePreferredConnection(to: selected, using: central)
+                return
+            }
+            if phase == .idle, let preferredAdapter,
+               let peripheral = central.retrievePeripherals(withIdentifiers: [preferredAdapter.id]).first {
+                prepareReconnect(to: peripheral, name: preferredAdapter.name)
+                resumePreferredConnection(to: peripheral, using: central)
+                return
+            }
+            guard phase == .startingScan else { return }
             phase = .scanning
             status = "Scanning nearby peripherals…"
             central.scanForPeripherals(withServices: nil, options: nil)
@@ -995,8 +1122,39 @@ extension BluetoothBridge: @preconcurrency CBCentralManagerDelegate {
         }
     }
 
+    func centralManager(_ central: CBCentralManager, willRestoreState state: [String: Any]) {
+        guard selected == nil, let preferredAdapter,
+              let peripherals = state[CBCentralManagerRestoredStatePeripheralsKey] as? [CBPeripheral],
+              let peripheral = peripherals.first(where: { $0.identifier == preferredAdapter.id }) else { return }
+        prepareReconnect(to: peripheral, name: preferredAdapter.name)
+        if central.state == .poweredOn {
+            resumePreferredConnection(to: peripheral, using: central)
+        }
+    }
+
+    private func resumePreferredConnection(to peripheral: CBPeripheral, using central: CBCentralManager) {
+        if peripheral.state == .connected {
+            beginDiscovery(peripheral)
+        } else if peripheral.state == .disconnected {
+            central.connect(peripheral, options: [CBConnectPeripheralOptionEnableAutoReconnect: true])
+        }
+    }
+
+    private func prepareReconnect(to peripheral: CBPeripheral, name: String) {
+        selected = peripheral
+        peripheral.delegate = self
+        pendingServices.removeAll()
+        report = DiscoveryReport(source: peripheral.identifier, name: name, discoveredAt: .now, outcome: "Reconnecting…")
+        phase = .reconnecting
+        status = "Waiting for FIXD to reconnect…"
+    }
+
     func centralManager(_ central: CBCentralManager, didConnect peripheral: CBPeripheral) {
-        guard selected === peripheral, phase == .connecting else { return }
+        guard selected === peripheral, phase == .connecting || phase == .reconnecting else { return }
+        beginDiscovery(peripheral)
+    }
+
+    private func beginDiscovery(_ peripheral: CBPeripheral) {
         phase = .discovering
         status = "Discovering services and characteristic properties…"
         report?.outcome = "Discovery in progress."
@@ -1013,6 +1171,25 @@ extension BluetoothBridge: @preconcurrency CBCentralManagerDelegate {
             report?.outcome = message
         }
         finishConnection(message)
+    }
+
+    func centralManager(
+        _ central: CBCentralManager,
+        didDisconnectPeripheral peripheral: CBPeripheral,
+        timestamp: CFAbsoluteTime,
+        isReconnecting: Bool,
+        error: Error?
+    ) {
+        guard selected === peripheral else { return }
+        if isReconnecting, !isDisconnecting, let preferredAdapter,
+           preferredAdapter.id == peripheral.identifier {
+            resetLiveSession("Bluetooth connection lost. Waiting for FIXD to reconnect.")
+            deadline?.cancel()
+            vehicle.setAdapterConnected(false)
+            prepareReconnect(to: peripheral, name: preferredAdapter.name)
+            return
+        }
+        centralManager(central, didDisconnectPeripheral: peripheral, error: error)
     }
 
     func centralManager(_ central: CBCentralManager, didDisconnectPeripheral peripheral: CBPeripheral, error: Error?) {

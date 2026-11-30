@@ -11,3 +11,4 @@
 *.apk
 *.xapk
 .env
+/ios/GarageSignal-Info.plist

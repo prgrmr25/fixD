@@ -13,7 +13,7 @@ struct GarageSignalApp: App {
     @Environment(\.scenePhase) private var scenePhase
     @StateObject private var telemetry = DemoTelemetry()
     @StateObject private var logs = DriveLogStore()
-    @StateObject private var bridge = BluetoothBridge()
+    @StateObject private var bridge = BluetoothBridge(adapterPreferences: .standard)
     @State private var selectedTab: AppTab = .dashboard
     @State private var diagnosticsPath: [DiagnosticRoute] = []
 
@@ -59,6 +59,8 @@ struct GarageSignalApp: App {
                                 )
                             case .serviceFunctions:
                                 ServiceFunctionsView()
+                            case .remoteTest:
+                                RemoteTestView(bridge: bridge)
                             }
                         }
                 }

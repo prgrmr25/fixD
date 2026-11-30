@@ -5,7 +5,7 @@ options:
 settings:
   base:
     SWIFT_VERSION: "5.0"
-    CURRENT_PROJECT_VERSION: 21
+    CURRENT_PROJECT_VERSION: 22
     MARKETING_VERSION: "0.1.0"
 packages:
   DiagnosticsCore:
@@ -16,6 +16,11 @@ targets:
     platform: iOS
     sources:
       - GarageSignal
+    info:
+      path: GarageSignal-Info.plist
+      properties:
+        UIBackgroundModes:
+          - bluetooth-central
     dependencies:
       - package: DiagnosticsCore
     settings:
